@@ -75,6 +75,8 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Expo fingerprint still requires minimatch 10; 11.0.1+ fixes GHSA-g3hv-75wg-m249.
+  "minimatch@^10": "^11.0.9"
   "proxy-addr@^2": "^2.0.8"
   "source-map-js@^1": "^1.2.2"
   "fast-uri@^3": "^3.1.9"
