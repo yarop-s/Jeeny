@@ -84,3 +84,17 @@ uri = "file://.local/outputs/JEENY-TERRAINFIT---Competition-Pitch.pptx"
 type = "slides"
 title = "JEENY TERRAINFIT — Competition Pitch.pptx"
 logical_id = "a0733bac-594f-43d9-a96f-2434c8098f29"
+
+[[outputs]]
+id = "dxG-hKCrHjGCfNscefJQq"
+uri = "file://generated-artifacts/terrainfit-pitch/JEENY-TERRAINFIT-Competition-Pitch-Final.pptx"
+type = "slides"
+title = "JEENY TERRAINFIT — Final Presentation (PPTX)"
+description = "Final editable eight-slide presentation with the original campus video embedded locally on slide 5."
+logical_id = "e3e13326-b6bd-437e-a9ca-4fba2f2c45f5"
+content_hash = "sha256:802c12de367369dd1bc1530d4ad1384878dd56a5d81ab17ccd171552b962331e"
+size = 13828589
+mtime_ms = 1795818740496
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/e3e13326-b6bd-437e-a9ca-4fba2f2c45f5/6d473123-6de1-4367-b34c-13dd43bd7ef1"
+storage_version_token = "1795819340392180"
+content_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"

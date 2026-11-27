@@ -7,22 +7,22 @@ export default function Solution() {
       </div>
       <div className="absolute left-[6vw] right-[6vw] top-[34vh] grid grid-cols-4 gap-[1.6vw]">
         <div className="flex flex-col gap-[2vh]">
-          <div className="font-display font-extrabold text-[5.4vw] leading-none text-primary">Choose</div>
+          <div className="font-display font-extrabold text-[4.8vw] leading-none text-primary">Choose</div>
           <div className="h-[0.8vh] bg-primary" />
           <div className="text-[2.1vw] font-medium leading-snug">Pickup + destination</div>
         </div>
         <div className="flex flex-col gap-[2vh]">
-          <div className="font-display font-extrabold text-[5.4vw] leading-none text-primary">Analyze</div>
+          <div className="font-display font-extrabold text-[4.8vw] leading-none text-primary">Analyze</div>
           <div className="h-[0.8vh] bg-primary" />
           <div className="text-[2.1vw] font-medium leading-snug">Modeled terrain on the route</div>
         </div>
         <div className="flex flex-col gap-[2vh]">
-          <div className="font-display font-extrabold text-[5.4vw] leading-none text-primary">Check</div>
+          <div className="font-display font-extrabold text-[4.8vw] leading-none text-primary">Check</div>
           <div className="h-[0.8vh] bg-primary" />
           <div className="text-[2.1vw] font-medium leading-snug">Five gates per nearby scooter</div>
         </div>
         <div className="flex flex-col gap-[2vh]">
-          <div className="font-display font-extrabold text-[5.4vw] leading-none text-deep">Decide</div>
+          <div className="font-display font-extrabold text-[4.8vw] leading-none text-deep">Decide</div>
           <div className="h-[0.8vh] bg-deep" />
           <div className="text-[2.1vw] font-medium leading-snug">Eligible nearby scooter — or unavailable</div>
         </div>
