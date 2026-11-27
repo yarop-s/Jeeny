@@ -14,9 +14,9 @@ const depsEqual = (a, b) => a && b && a.length === b.length && a.every((value, i
 // the production implementations, not copies of their business rules.
 const React = {
   createContext: () => ({ current: null }),
-  createElement(type, props) {
+  createElement(type, props, ...children) {
     if (type?.context) type.context.current = props.value;
-    return { type, props };
+    return { type, props: { ...props, children } };
   },
   useContext: (context) => context.current,
   useState(initial) {
@@ -87,6 +87,11 @@ function load(relativeFile) {
   }).outputText;
   const localRequire = (id) => {
     if (id === 'react') return React;
+    if (id === 'react-native') return {
+      Platform: { OS: 'web' }, View: 'View', Text: 'Text', Pressable: 'Pressable',
+      StyleSheet: { create: (styles) => styles },
+    };
+    if (id === 'expo-haptics') return {};
     if (id === '@react-native-async-storage/async-storage') {
       return { getItem: async () => null, setItem: async () => {} };
     }
@@ -119,9 +124,11 @@ const physics = load('src/engine/physics.ts');
 const services = load('src/services/terrainfitRepository.ts');
 const scheduling = load('src/engine/scheduling.ts');
 const options = load('src/engine/routeOptions.ts');
+const rideModel = load('components/rider/model.ts');
 
 class Harness {
-  constructor(stored = null) {
+  constructor(stored = null, trackModel = false) {
+    this.trackModel = trackModel;
     this.slots = [];
     this.effects = [];
     this.dirty = true;
@@ -141,6 +148,7 @@ class Harness {
     this.dirty = false;
     rider.RiderProvider({ children: null, repository: this.repository });
     this.value = rider.useRider();
+    if (this.trackModel) this.model = rideModel.useRideModel();
     this.effects.splice(0).forEach((effect) => effect());
   }
   async settle() {
@@ -183,8 +191,8 @@ function check(name, callback) {
   console.log(`PASS ${name}`);
 }
 
-async function fresh(stored) {
-  const harness = new Harness(stored);
+async function fresh(stored, trackModel = false) {
+  const harness = new Harness(stored, trackModel);
   harness.render();
   await harness.settle();
   return harness;
@@ -331,10 +339,38 @@ async function finish(harness, feedback) {
   const baseFare = pricing.calculateFare(routeA.distanceKm).fareJod;
   const afterStart = pricing.roundJod(3.25 - baseFare);
   const afterCredit = afterStart; // No rider-authorized review credit.
-  check('shared scooter fares retain calibrated distance and pass examples without car comparisons', () => {
+  check('shared scooter fares retain calibrated distance and pass examples', () => {
     assert.equal(pricing.calculateFare(1.2).fareJod, 0.45);
     assert.equal(pricing.calculateFare(1.2, true).fareJod, 0.27);
     assert.equal(pricing.calculateFare(1.8).fareJod, 0.6);
+  });
+  check('car comparison matches all supplied examples with rounded displayed currency', () => {
+    for (const [km, pass, scooter, car, saving, percent] of [
+      [1.2, false, .45, 1.10, .65, 59],
+      [1.2, true, .27, 1.10, .83, 75],
+      [1.8, false, .60, 1.25, .65, 52],
+    ]) {
+      const quote = pricing.calculateFare(km, pass);
+      assert.equal(quote.fareJod, scooter);
+      const result = pricing.compareCarFare(km, quote.fareJod);
+      assert.equal(result.carJod, car);
+      assert.equal(result.differenceJod, saving);
+      assert.equal(result.percent, percent);
+    }
+    const boundary = (1.10 - .48 - .086) / .38;
+    assert.equal(pricing.compareCarFare(boundary - .001, .45).carJod, 1.10);
+    assert.equal(pricing.compareCarFare(boundary, .45).carJod, 1.10);
+    assert.equal(pricing.compareCarFare(boundary + .02, .45).carJod, 1.11);
+    assert.equal(pricing.compareCarFare(1.2, 1.10).differenceJod, 0);
+    assert.equal(pricing.compareCarFare(1.2, 1.10).percent, 0);
+    assert.equal(pricing.compareCarFare(1.2, 1.65).differenceJod, -.55);
+    assert.equal(pricing.compareCarFare(1.2, 1.65).percent, -50);
+    assert.equal(pricing.compareCarFare(1.2, .454).differenceJod, .65);
+    for (const invalid of [-1, NaN, Infinity, -Infinity, undefined, null, '1.2']) {
+      assert.equal(pricing.compareCarFare(invalid, .45), null);
+      assert.equal(pricing.compareCarFare(1.2, invalid), null);
+    }
+    assert.equal(pricing.compareCarFare(Number.MAX_VALUE, .45), null);
   });
   check('route distance, energy, duration and fare come from measured street geometry', () => {
     assert.ok(Math.abs(routeA.distanceKm * 1000 - streets.geometryMetres(routeA.geometry)) < 0.001);
@@ -952,6 +988,9 @@ async function finish(harness, feedback) {
     for (const distance of [.48, 1.55, 2, 3]) {
       const q = pricing.calculateFare(distance, true, true, { pickup: .1, dropoff: .1 });
       assert.equal(pricing.roundJod(q.standardFareJod - q.passDiscountJod - q.walkDiscountJod + .2), q.fareJod);
+      const comparison = pricing.compareCarFare(q.distanceKm, q.fareJod);
+      assert.equal(comparison.differenceJod, pricing.roundJod(comparison.carJod - q.fareJod));
+      assert.equal(comparison.percent, Math.round(comparison.differenceJod / comparison.carJod * 100));
     }
   });
   h = await fresh();
@@ -1390,6 +1429,157 @@ async function finish(harness, feedback) {
     assert.equal(s.scooterPositions.B.placeId, 'SHAFA');
     assert.equal(fleet.currentFleet(s).length, 16);
   });
+  h.destroy();
+  h.destroy();
+  h = await fresh(undefined, true);
+  check('comparison is absent during initial route calculation', () => assert.equal(h.model.comparison, null));
+  await h.tick(20);
+  const initialComparison = h.model.comparison;
+  check('comparison uses current measured quote distance and exact displayed fare', () => {
+    assert.ok(initialComparison);
+    assert.equal(h.model.fare, h.model.quote.fareJod);
+    assert.deepEqual(initialComparison, pricing.compareCarFare(h.model.quote.distanceKm, h.model.fare));
+  });
+  await h.act('setRoute', 'B');
+  check('changing route hides stale comparisons until resolved', () => assert.equal(h.model.comparison, null));
+  await h.tick(20);
+  check('resolved route refreshes comparison distance', () => {
+    assert.equal(h.model.quote.distanceKm, routeB.distanceKm);
+    assert.deepEqual(h.model.comparison, pricing.compareCarFare(routeB.distanceKm, h.model.fare));
+    assert.equal(h.model.route.id, 'B');
+  });
+  await h.act('setCustomPoint', 'destination', customDrop);
+  check('a new measured destination hides the previous comparison', () => assert.equal(h.model.comparison, null));
+  await h.tick(20);
+  check('destination changes update measured car distance and include any extra fee', () => {
+    assert.notEqual(h.model.quote.distanceKm, routeB.distanceKm);
+    assert.equal(h.model.quote.dropoffFlexFeeJod, .1);
+    assert.deepEqual(h.model.comparison, pricing.compareCarFare(h.model.quote.distanceKm, h.model.quote.fareJod));
+  });
+  await h.act('setDestination', 'SHAFA');
+  await h.tick(20);
+  await h.act('buyPass', 'weekly');
+  check('buying Campus Pass refreshes an unconfirmed comparison without a ride debit', () => {
+    assert.equal(h.model.quote.passDiscount, true);
+    assert.equal(h.model.fare, pricing.calculateFare(routeB.distanceKm, true).fareJod);
+    assert.deepEqual(h.model.comparison, pricing.compareCarFare(routeB.distanceKm, h.model.fare));
+    assert.equal(h.value.state.walletJod, 2);
+  });
+  await h.act('setWalkAndSave', true);
+  await h.tick(20);
+  check('Walk & Save refreshes both comparison distance and total', () => {
+    assert.equal(h.model.quote.walkDiscount, true);
+    assert.equal(h.model.quote.passDiscount, true);
+    assert.deepEqual(h.model.comparison, pricing.compareCarFare(h.model.quote.distanceKm, h.model.fare));
+  });
+  const beforeRequest = h.value.state.walletJod;
+  const quoted = h.model.quote;
+  await h.act('requestRide', 'B', quoted.fareJod);
+  await h.tick(1300);
+  const confirmedComparison = h.model.comparison;
+  check('assigned comparison uses frozen quote and exact confirmed total', () => {
+    assert.equal(h.value.state.ride.status, 'assigned');
+    assert.deepEqual(h.model.quote, quoted);
+    assert.equal(h.model.fare, h.value.state.ride.fareJod);
+    assert.deepEqual(confirmedComparison, pricing.compareCarFare(quoted.distanceKm, quoted.fareJod));
+  });
+  // Expire the pass in the persisted snapshot, as if reloading after it expired.
+  const frozenState = JSON.parse(JSON.stringify(h.saved));
+  frozenState.passExpiresAt = 1;
+  h.destroy();
+  h = await fresh(frozenState, true);
+  await h.tick(20);
+  check('pass expiry cannot reprice a confirmed comparison', () => {
+    assert.equal(h.model.passActive, false);
+    assert.deepEqual(h.model.comparison, confirmedComparison);
+    assert.equal(h.model.fare, quoted.fareJod);
+  });
+  h.value.startAssignedRide();
+  h.value.startAssignedRide();
+  await h.settle();
+  check('compared total is the one-time wallet debit, not a discounted subtotal', () => {
+    assert.equal(h.value.state.walletJod, pricing.roundJod(beforeRequest - quoted.fareJod));
+    assert.equal(h.value.state.ride.fareJod, quoted.fareJod);
+  });
+  h.destroy();
+  h = await fresh({ walletJod: 3.25, passType: 'weekly', passExpiresAt: null,
+    originId: 'CUSTOM', destinationId: 'CUSTOM', originPoint: customPickup, destinationPoint: customDrop,
+    scooterPositions: { B: { ...customPickup, placeId: 'CUSTOM', updatedAt: 1 } },
+    walkAndSave: true }, true);
+  await h.tick(20);
+  const stacked = h.model.quote;
+  check('stacked discounts and flexible location fees compare the final displayed total', () => {
+    assert.equal(stacked.passDiscount, true);
+    assert.equal(stacked.walkDiscount, true);
+    assert.equal(stacked.pickupFlexFeeJod + stacked.dropoffFlexFeeJod, .2);
+    assert.equal(h.model.fare, pricing.roundJod(stacked.rideFareJod + .2));
+    assert.deepEqual(h.model.comparison, pricing.compareCarFare(stacked.distanceKm, h.model.fare));
+  });
+  await h.act('requestRide', 'B', stacked.fareJod);
+  await h.tick(1300);
+  h.value.startAssignedRide();
+  h.value.startAssignedRide();
+  await h.settle();
+  check('stacked comparison total equals confirmed flexible fare and single debit', () => {
+    assert.equal(h.value.state.ride.status, 'active');
+    assert.equal(h.value.state.ride.request.pricing.fareJod, stacked.fareJod);
+    assert.equal(h.model.fare, stacked.fareJod);
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - stacked.fareJod));
+  });
+  h.destroy();
+  h = await fresh({ walletJod: 3.25, originId: 'CUSTOM', originPoint: { latitude: 0, longitude: 0 } }, true);
+  await h.tick(20);
+  check('unavailable route has no comparison', () => {
+    assert.equal(h.model.route.available, false);
+    assert.equal(h.model.comparison, null);
+  });
+  h.destroy();
+  h = await fresh(undefined, true);
+  await h.act('setFreeRide', true);
+  await h.tick(20);
+  check('unlock-only free-ride entry has no comparison', () => {
+    assert.equal(h.model.quote.distanceKm, 0);
+    assert.equal(h.model.comparison, null);
+  });
+  // Render the actual reusable block in both treatments and languages. No car actions.
+  const Comparison = load('components/rider/FareComparison.tsx').FareComparison;
+  const kit = load('components/rider/kit.tsx');
+  const colors = load('constants/colors.ts').default.light;
+  function renderTree(node) {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(renderTree);
+    if (typeof node.type === 'function') return renderTree(node.type(node.props));
+    return { ...node, props: { ...node.props, children: renderTree(node.props.children) } };
+  }
+  function nodes(tree) {
+    if (!tree || typeof tree !== 'object') return [];
+    if (Array.isArray(tree)) return tree.flatMap(nodes);
+    return [tree, ...nodes(tree.props?.children)];
+  }
+  for (const language of ['en', 'ar']) {
+    await h.act('setLanguage', language);
+    for (const onPurple of [false, true]) {
+      check(`comparison renders neutral, savings and higher-cost labels / ${language} / ${onPurple ? 'purple' : 'white'}`, () => {
+        assert.equal(Comparison({ comparison: null, onPurple }), null);
+        for (const [fare, label] of [[.45, 'scooterSaves'], [1.10, 'equalCarPrice'], [1.65, 'scooterCostsMore']]) {
+          const rendered = renderTree(React.createElement(Comparison, { comparison: pricing.compareCarFare(1.2, fare), onPurple }));
+          const all = nodes(rendered);
+          const byId = (id) => all.find((node) => node.props?.testID === id);
+          assert.equal(byId('comparison-label').props.children[0], kit.COPY[language][label]);
+          assert.equal(byId('car-demo-disclaimer').props.children[0], kit.COPY[language].carDemoNote);
+          assert.equal(all.some((node) => node.type === 'Pressable'), false);
+          for (const id of ['car-demo-fare', 'comparison-difference']) {
+            const value = byId(id);
+            assert.equal(value.props.dir, 'ltr');
+            assert.equal(value.props.style[0].writingDirection, 'ltr');
+            assert.equal(value.props.style[1][1].color, onPurple ? colors.white : colors.slate);
+          }
+          assert.equal(byId('comparison-difference').props.children.flat(Infinity).join(''),
+            fare === .45 ? '0.65 JOD · 59%' : fare === 1.10 ? '0.00 JOD · 0%' : '0.55 JOD · 50%');
+        }
+      });
+    }
+  }
   h.destroy();
   console.log(`\n${checks} rider-flow checks passed.`);
 })().catch((error) => {

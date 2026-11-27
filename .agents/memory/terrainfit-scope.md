@@ -21,3 +21,9 @@ Scheduled times express the rider's intended plan, not guaranteed fleet dispatch
 
 **How to apply:** Preserve prepaid terms and eligibility rechecks, but do not present a local future-dated record as an operational fleet reservation. Adding real timed dispatch requires explicit new scope.
 
+Scooter-versus-car pricing is informational demo content, not a car-booking product or an actual Jeeny quote.
+
+**Why:** The comparison brief explicitly excludes external quotes, official tariff claims, persisted comparisons and historical trip repricing. Its congestion allowance is illustrative, not an authorized transport tariff.
+
+**How to apply:** Keep comparisons beside current destination quotes only. Adding real car services or historical comparison records requires explicit new scope; do not infer authorization from the presence of a car estimate.
+

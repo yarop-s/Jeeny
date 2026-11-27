@@ -5,6 +5,7 @@ import { endpoint, freeJourney, geometryPrefix } from '@/src/engine/journey';
 import { geometryKey } from '@/src/engine/terrain';
 import { currentFleet, nearbyFleet } from '@/src/engine/fleet';
 import type { FareQuote } from '@/src/engine/pricing';
+import { compareCarFare } from '@/src/engine/pricing';
 import type { ResolvedJourney } from '@/src/engine/journey';
 
 /** Shared rider-screen derivations so every card shows the same numbers. */
@@ -41,6 +42,11 @@ export function useRideModel() {
   const liveQuote: FareQuote = fareQuote(state);
   const quote: FareQuote = ride.freeRide && ride.status === 'active' ? freeRideQuote(state) : pending && ride.request?.pricing ? ride.request.pricing : liveQuote;
   const fare = ride.freeRide && ride.status === 'active' ? quote.fareJod : pending ? (ride.request?.pricing?.fareJod ?? ride.fareJod) : liveQuote.fareJod;
+  // Confirmed requests use their own pricing distance, never mutable planning state.
+  // Legacy requests without pricing have no reliable comparable quote.
+  const comparison = calculatingRoute || !route.available || state.freeRide || ride.freeRide ||
+    quote.distanceKm <= 0 || (pending && !ride.request?.pricing)
+    ? null : compareCarFare(quote.distanceKm, fare);
   const walkQuote = fareQuote({ ...state, walkAndSave: true });
   const walkMeters = calculateWalkMeters(plannedRoute(state, state.routeId, false), state.weather === 'wet' ? 5 : 6);
   const walkSafe = available.some((s) => assessScooter(s, plannedRoute(state, state.routeId, true), state.riderWeightKg, state.weather).eligible);
@@ -73,7 +79,7 @@ export function useRideModel() {
     canFreeRide: hydrated && !storageError && !busy && !!freeBest,
     movingScooterPoint: ride.status === 'active' ? geometryPrefix(route.geometry, ride.progress).at(-1) : undefined,
     movingScooterId: ride.status === 'active' ? ride.scooterId : null,
-    state, ride, route, passActive, assessments, best, quote, fare, walkQuote, walkMeters, walkSafe,
+    state, ride, route, passActive, assessments, best, quote, fare, comparison, walkQuote, walkMeters, walkSafe,
     busy, canTransact, activeBooking, bookingScooter, mapScooters, lastUsedId, calculatingRoute,
   };
 }

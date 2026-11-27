@@ -14,6 +14,7 @@ import { BookingCard } from './BookingCard';
 import { ScheduleModal } from './ScheduleModal';
 import { rx, sx, totalOf } from './contract';
 import type { FareQuoteX } from './contract';
+import { FareComparison } from './FareComparison';
 
 interface CardProps {
   model: RideModel;
@@ -197,6 +198,7 @@ export function InstantCard({ model, openPassport, onRequest, onFree }: IdleProp
         <FareBlock model={model} onPurple />
         <UnitStats model={model} onPurple />
       </View>
+      <FareComparison comparison={model.comparison} onPurple />
       {ride.recovered && ride.status === 'assigned' ? <Text style={[styles.sub, { color: c.white }]} numberOfLines={1}>{t('detourReady')}</Text> : null}
       {ride.status === 'rejected' ? <Text style={[styles.sub, { color: c.white, textAlign: align }]} numberOfLines={2}>{t('rejected')}</Text> : null}
       <View style={styles.row}>
@@ -293,6 +295,7 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
         <FareBlock model={model} onPurple />
         <FreeLink model={model} onFree={onFree} />
       </View>
+      <FareComparison comparison={model.comparison} onPurple />
       <View style={styles.row}>
         {when === 'schedule' && !model.busy && !sx(model.state).freeRide ? (
           <Button testID="reserve-route" label={t('chooseTime')} icon={<CalendarClock size={16} color="#FFFFFF" />} disabled={!model.canTransact || !model.best || !selectedSafe} onPress={() => setPicker(true)} style={styles.flex} />

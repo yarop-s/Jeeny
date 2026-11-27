@@ -43,6 +43,21 @@ This is rendered web-layout protection; it is not an iOS/Android font or
 safe-area certification. No simulator, native build, or production service
 is required.
 
+`fare-comparison.spec.ts` covers the destination comparison in Instant and Route
+at 320/390 widths in English and Arabic: final-fare arithmetic, route selection,
+visible demo disclaimers, isolated LTR amounts, wrapping text, reachable ride
+controls and absence on unavailable routes or unlock-only free entries.
+Run it with:
+
+```sh
+pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts fare-comparison.spec.ts
+```
+
+The rider-flow suite also exercises the shared calculation, loading suppression,
+live pass/walking/fee updates, frozen confirmed quotes, wallet-debit agreement
+and both white/purple component treatments. Web and component checks do not
+certify VoiceOver/TalkBack pronunciation, native Arabic fonts or large text.
+
 `map-expansion.spec.ts` protects inline expansion on the real rider screen:
 320/390 widths in English/Arabic, compact reloads, non-map route changes,
 downward displacement without card shrinking or automatic scrolling, stable
