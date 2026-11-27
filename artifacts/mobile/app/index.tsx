@@ -200,16 +200,16 @@ export default function RiderHome() {
       <StatusBar barStyle="dark-content" />
       <View {...dirProps(ar)} style={[styles.frame, { paddingTop: topPad + 4, paddingBottom: bottomPad, paddingLeft: insets.left + 14, paddingRight: insets.right + 14 }]}>
         {/* Header: logo · tiny wallet · account menu */}
-        <View style={styles.header}>
+        <View testID="main-header" style={styles.header}>
           <JeenyLogo />
-          <View style={styles.headerActions}>
+          <View testID="header-actions" style={styles.headerActions}>
             {screen !== 'main' ? (
               <Pressable accessibilityRole="button" accessibilityLabel={t('back')} testID="back-to-ride" onPress={() => { tapFeedback(); setScreen('main'); }} style={[styles.chip, { backgroundColor: c.purpleSoft, borderColor: c.purpleSoft }]}>
                 <BackIcon size={15} color={c.purple} />
                 <Text style={[styles.chipText, { color: c.purple }]}>{t('back')}</Text>
               </Pressable>
             ) : (
-              <View style={[styles.walletChip, { backgroundColor: c.secondary }]} accessibilityLabel={`${t('wallet')} ${jod(state.walletJod)}`}>
+              <View testID="header-wallet" style={[styles.walletChip, { backgroundColor: c.secondary }]} accessibilityLabel={`${t('wallet')} ${jod(state.walletJod)}`}>
                 <Wallet size={14} color={c.purple} />
                 <Num testID="wallet-balance" style={[styles.walletMini, { color: c.slate }]}>{jod(state.walletJod)}</Num>
               </View>

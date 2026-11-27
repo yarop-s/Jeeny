@@ -4,6 +4,7 @@ import { Image, StyleSheet } from 'react-native';
 export function JeenyLogo() {
   return (
     <Image
+      testID="jeeny-logo"
       source={require('../assets/images/jeeny-terrainfit.png')}
       resizeMode="contain"
       accessible

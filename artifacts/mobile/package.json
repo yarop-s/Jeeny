@@ -10,12 +10,14 @@
     "test": "node --import tsx --test scripts/test-logo.cjs src/state/RiderContext.test.tsx",
     "test:logo": "node --test scripts/test-logo.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:rider": "node scripts/test-rider-flows.cjs"
+    "test:rider": "node scripts/test-rider-flows.cjs",
+    "test:header": "playwright test --config tests/header/playwright.config.ts"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
     "@expo-google-fonts/inter": "^0.4.0",
     "@expo/vector-icons": "^15.0.2",
+    "@playwright/test": "^1.65.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@stardazed/streams-text-encoding": "^1.0.2",
     "@tanstack/react-query": "catalog:",
