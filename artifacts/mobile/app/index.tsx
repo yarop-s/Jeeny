@@ -1,0 +1,1254 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Award,
+  BatteryCharging,
+  Bike,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  CloudRain,
+  Compass,
+  CreditCard,
+  Footprints,
+  Gift,
+  Gauge,
+  MapPin,
+  Minus,
+  Plus,
+  Route as RouteIcon,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Sun,
+  Ticket,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react-native';
+import { CampusMap } from '@/components/CampusMap';
+import { ROUTES, SCOOTERS, assessScooter, calculateWalkMeters } from '@/engine/physics';
+import type { RouteId } from '@/engine/physics';
+import { useColors } from '@/hooks/useColors';
+import { useRider } from '@/state/RiderContext';
+import type { RideFeedback, RiderMode } from '@/state/RiderContext';
+
+type OpenSheet = 'passport' | 'sandbox' | 'pass' | 'rewards' | null;
+
+const translations = {
+  en: {
+    campusPass: 'Campus Pass',
+    rewards: 'Rewards',
+    wallet: 'WALLET',
+    offPeak: 'OFF-PEAK ACTIVE',
+    routeMap: 'CAMPUS ROUTE',
+    routeTitle: 'ASU Gate to Shafa Badran',
+    chooseScooter: 'Choose a safe ride',
+    ready: 'BEST-FIT SCOOTER READY',
+    readyCopy: 'This scooter can finish your route.',
+    noRide: 'No scooter passes all five safety gates.',
+    carBackup: 'Jeeny Car backup · Simulated — no real car booked',
+    request: 'Request scooter',
+    evaluating: 'Evaluating all 5 safety gates…',
+    assigned: 'Scooter assigned',
+    startRide: 'Start assigned ride',
+    route: 'Route & schedule',
+    instant: 'Instant',
+    trips: 'My Trips',
+    routeA: 'Route A',
+    routeB: 'Route B',
+    modeled: 'Modeled comparison profile',
+    now: 'Now',
+    lecture: 'Before 11:00 lecture',
+    smartWalk: 'Smart Walk & Save',
+    reserve: 'Reserve for 10:50 AM',
+    cancel: 'Cancel booking',
+    startPrepaid: 'Start prepaid ride',
+    activeRide: 'Ride in progress',
+    reportHill: 'Report hidden steep hill',
+    pendingReview: 'Pending review',
+    operatorConfirm: 'Confirm operator review',
+    recovery: 'Use modeled gentler detour',
+    completeSegment: 'Continue route',
+    smooth: 'Smooth',
+    weak: 'Weak on hill',
+    broken: 'Broken / flat tire',
+    pass: 'Campus Pass',
+    weekly: 'Weekly · 1.25 JOD',
+    monthly: 'Monthly · 2.45 JOD',
+    buyPass: 'Activate pass',
+    activePass: '40% off-peak savings active',
+    points: 'REWARD POINTS',
+    quiz: 'Same 1.2 km… different climb?',
+    rightAnswer: 'Different climb',
+    same: 'Same climb',
+    quizEarned: 'Correct · +10 points',
+    noTrips: 'Your completed rides will appear here.',
+    upcoming: 'UPCOMING',
+    completed: 'COMPLETED',
+    judge: 'Judge Sandbox',
+    weight: 'Rider weight',
+    dry: 'Dry',
+    wet: 'Wet',
+    passport: 'Digital scooter passport',
+    capability: 'Route capability',
+    reserveGate: '20% energy reserve',
+    thermal: 'Thermal + brakes',
+    thermalOk: 'Verified',
+    batteryHealth: 'BATTERY HEALTH',
+    history: 'Trip & maintenance history',
+    noHistory: 'No maintenance history recorded.',
+    simulation: 'Slide-calibrated simulation with cached route assumptions; no live terrain or vehicle certification.',
+    swap: 'Swap trip direction',
+    location: 'ASU Gate',
+    destination: 'Shafa Badran',
+    rateRide: 'How did the ride feel?',
+    done: 'Done',
+    refund: 'Refund returned to wallet',
+    balanceLow: 'Not enough wallet balance.',
+    alreadyBooked: 'You already have an upcoming reservation.',
+    scheduleSaved: 'Reservation paid and saved.',
+    walkBypass: 'Walk',
+    discount: '30% fare discount',
+    rush: 'Rush hour',
+    peak: 'Off-peak',
+    gates: '5 SAFETY GATES',
+    arrival: 'ARRIVAL',
+    fare: 'FARE',
+    battery: 'BATTERY',
+    rainRoute: 'Wet grip limit shown',
+    recoveryLabel: 'MODELED DETOUR',
+    reported: 'Incident submitted · Pending review',
+    rewardClaim: 'Claim +10 Zone A points',
+    parkingClaim: 'Claim +5 parking points',
+    quizAlready: 'Quiz reward already claimed',
+    smoothFinish: 'Ride saved. +10 uphill points added.',
+    brokenFinish: 'Scooter grounded and removed from the map.',
+  },
+  ar: {
+    campusPass: 'بطاقة الجامعة',
+    rewards: 'المكافآت',
+    wallet: 'المحفظة',
+    offPeak: 'خصم خارج الذروة',
+    routeMap: 'مسار الحرم',
+    routeTitle: 'بوابة ASU إلى شفا بدران',
+    chooseScooter: 'اختر سكوتر آمن',
+    ready: 'السكوتر الأنسب جاهز',
+    readyCopy: 'يمكن لهذا السكوتر إكمال مسارك.',
+    noRide: 'لا يجتاز أي سكوتر بوابات السلامة الخمس.',
+    carBackup: 'سيارة جيني احتياطية · محاكاة فقط، لم يتم الحجز',
+    request: 'اطلب سكوتر',
+    evaluating: 'جارٍ تقييم بوابات السلامة الخمس…',
+    assigned: 'تم تخصيص سكوتر',
+    startRide: 'ابدأ الرحلة المخصصة',
+    route: 'المسار والجدولة',
+    instant: 'فوري',
+    trips: 'رحلاتي',
+    routeA: 'المسار A',
+    routeB: 'المسار B',
+    modeled: 'مسار مقارنة افتراضي',
+    now: 'الآن',
+    lecture: 'قبل محاضرة 11:00',
+    smartWalk: 'امشِ ووفر',
+    reserve: 'احجز 10:50 صباحاً',
+    cancel: 'إلغاء الحجز',
+    startPrepaid: 'ابدأ الرحلة المدفوعة',
+    activeRide: 'الرحلة جارية',
+    reportHill: 'أبلغ عن منحدر مخفي',
+    pendingReview: 'قيد المراجعة',
+    operatorConfirm: 'تأكيد مراجعة المشغّل',
+    recovery: 'استخدم تحويلاً ألطف افتراضياً',
+    completeSegment: 'تابع المسار',
+    smooth: 'سلسة',
+    weak: 'ضعيفة على المنحدر',
+    broken: 'عطل / إطار مثقوب',
+    pass: 'بطاقة الجامعة',
+    weekly: 'أسبوعية · 1.25 دينار',
+    monthly: 'شهرية · 2.45 دينار',
+    buyPass: 'فعّل البطاقة',
+    activePass: 'خصم 40٪ خارج الذروة',
+    points: 'نقاط المكافآت',
+    quiz: 'المسافة 1.2 كم… هل يختلف المنحدر؟',
+    rightAnswer: 'منحدر مختلف',
+    same: 'المنحدر نفسه',
+    quizEarned: 'إجابة صحيحة · +10 نقاط',
+    noTrips: 'ستظهر رحلاتك المكتملة هنا.',
+    upcoming: 'القادمة',
+    completed: 'المكتملة',
+    judge: 'لوحة الاختبار',
+    weight: 'وزن الراكب',
+    dry: 'جاف',
+    wet: 'مبلل',
+    passport: 'جواز السكوتر الرقمي',
+    capability: 'ملاءمة المسار',
+    reserveGate: 'احتياطي طاقة 20٪',
+    thermal: 'الحرارة والفرامل',
+    thermalOk: 'تم التحقق',
+    batteryHealth: 'صحة البطارية',
+    history: 'سجل الرحلات والصيانة',
+    noHistory: 'لا يوجد سجل صيانة.',
+    simulation: 'محاكاة معايرة للشرائح بافتراضات مسار محفوظة؛ لا يوجد قياس مباشر للتضاريس أو اعتماد للمركبة.',
+    swap: 'بدّل اتجاه الرحلة',
+    location: 'بوابة ASU',
+    destination: 'شفا بدران',
+    rateRide: 'كيف كانت الرحلة؟',
+    done: 'تم',
+    refund: 'تمت إعادة المبلغ إلى المحفظة',
+    balanceLow: 'رصيد المحفظة غير كافٍ.',
+    alreadyBooked: 'لديك حجز قادم بالفعل.',
+    scheduleSaved: 'تم دفع الحجز وحفظه.',
+    walkBypass: 'امشِ',
+    discount: 'خصم 30٪',
+    rush: 'وقت الذروة',
+    peak: 'خارج الذروة',
+    gates: 'بوابات السلامة الخمس',
+    arrival: 'عند الوصول',
+    fare: 'الأجرة',
+    battery: 'البطارية',
+    rainRoute: 'حد التماسك في المطر',
+    recoveryLabel: 'تحويل افتراضي',
+    reported: 'تم إرسال البلاغ · قيد المراجعة',
+    rewardClaim: 'احصل على +10 نقاط للمنطقة A',
+    parkingClaim: 'احصل على +5 نقاط للموقف',
+    quizAlready: 'تم استلام مكافأة السؤال',
+    smoothFinish: 'حُفظت الرحلة وأضيفت 10 نقاط للمرتفعات.',
+    brokenFinish: 'تم إيقاف السكوتر وإزالته من الخريطة.',
+  },
+} as const;
+
+function formatNumber(value: number, digits = 0) {
+  return value.toFixed(digits);
+}
+
+export default function TerrainFitHome() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const {
+    state,
+    hydrated,
+    setLanguage,
+    setRiderWeight,
+    setWeather,
+    setRoute,
+    setMode,
+    setRushHour,
+    requestRide,
+    startAssignedRide,
+    advanceRide,
+    reportHill,
+    confirmHillReport,
+    activateRecovery,
+    finishRide,
+    reserveRoute,
+    cancelBooking,
+    startBooking,
+    buyPass,
+    claimDeficitReward,
+    claimParkingReward,
+    answerQuiz,
+  } = useRider();
+  const [sheet, setSheet] = useState<OpenSheet>(null);
+  const [passportId, setPassportId] = useState<'A' | 'B'>('B');
+  const [reverseDirection, setReverseDirection] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [lectureMode, setLectureMode] = useState(false);
+  const isArabic = state.language === 'ar';
+  const copy = translations[state.language];
+  const directionRow = isArabic ? 'row-reverse' : 'row';
+  const alignText = isArabic ? 'right' : 'left';
+  const route = ROUTES[state.routeId];
+  const activeScooters = useMemo(
+    () => SCOOTERS.filter((scooter) => !state.brokenScooterIds.includes(scooter.id)),
+    [state.brokenScooterIds],
+  );
+  const assessments = useMemo(
+    () =>
+      activeScooters.map((scooter) =>
+        assessScooter(scooter, route, state.riderWeightKg, state.weather),
+      ),
+    [activeScooters, route, state.riderWeightKg, state.weather],
+  );
+  const eligible = assessments
+    .filter((assessment) => assessment.eligible)
+    .sort((first, second) => second.scooter.motorW - first.scooter.motorW);
+  const selectedScooter = eligible[0] ?? null;
+  const baseFare = state.rushHour ? 0.56 : 0.45;
+  const fare = state.passType ? Number((baseFare * 0.6).toFixed(2)) : baseFare;
+  const activeBooking = state.bookings.find((booking) => booking.status === 'booked');
+  const currentRide = state.ride;
+  const currentRideTrip = currentRide.completedRideId;
+  const walkMeters = calculateWalkMeters(route, selectedScooter?.effectiveGradeCapPct ?? 7);
+  const topInset = Platform.OS === 'web' ? Math.max(insets.top, 67) : insets.top;
+  const bottomInset = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  const showNotice = (message: string) => {
+    setNotice(message);
+    setTimeout(() => setNotice(''), 2600);
+  };
+
+  const openPassport = (id: 'A' | 'B') => {
+    setPassportId(id);
+    setSheet('passport');
+  };
+
+  const createReservation = () => {
+    const created = reserveRoute(state.routeId, fare);
+    if (created) showNotice(copy.scheduleSaved);
+    else
+      showNotice(
+        state.walletJod < fare ? copy.balanceLow : copy.alreadyBooked,
+      );
+  };
+
+  const openFeedback = (feedback: RideFeedback) => {
+    finishRide(feedback);
+  };
+
+  const shellBackground = { backgroundColor: colors.deepPurple };
+  const webHeaderInset = Platform.OS === 'web' ? { paddingTop: topInset } : null;
+
+  return (
+    <SafeAreaView
+      edges={['top', 'bottom', 'left', 'right']}
+      style={[styles.safeArea, shellBackground]}
+    >
+      <StatusBar barStyle="light-content" backgroundColor={colors.deepPurple} />
+      <View style={[styles.page, { paddingBottom: bottomInset }]}>
+        <View style={[styles.header, webHeaderInset, { flexDirection: directionRow }]}>
+          <View style={[styles.brandGroup, { flexDirection: directionRow }]}>
+            <View style={[styles.brandMark, { backgroundColor: colors.magenta }]}>
+              <RouteIcon size={20} color={colors.white} strokeWidth={2.5} />
+            </View>
+            <View>
+              <Text style={styles.brandName}>Jeeny</Text>
+              <Text style={styles.brandSub}>TERRAINFIT</Text>
+            </View>
+          </View>
+          <View style={[styles.headerActions, { flexDirection: directionRow }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isArabic ? 'English' : 'العربية'}
+              testID="language-toggle"
+              style={[styles.languagePill, { borderColor: colors.borderPurple }]}
+              onPress={() => setLanguage(isArabic ? 'en' : 'ar')}
+            >
+              <Text style={styles.languageLabel}>{isArabic ? 'EN' : 'عربي'}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              testID="campus-pass-open"
+              style={[styles.headerIconButton, { backgroundColor: colors.surfacePurple }]}
+              onPress={() => setSheet('pass')}
+            >
+              <Ticket size={16} color={colors.lime} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              testID="rewards-open"
+              style={[styles.headerIconButton, { backgroundColor: colors.surfacePurple }]}
+              onPress={() => setSheet('rewards')}
+            >
+              <Gift size={16} color={colors.lavender} />
+            </Pressable>
+          </View>
+        </View>
+
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={[styles.riderStrip, { flexDirection: directionRow, backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+            <View style={[styles.riderIdentity, { flexDirection: directionRow }]}>
+              <View style={[styles.avatar, { backgroundColor: colors.lavender }]}>
+                <Text style={[styles.avatarInitial, { color: colors.deepPurple }]}>A</Text>
+              </View>
+              <View>
+                <Text style={[styles.riderName, { textAlign: alignText }]}>
+                  {isArabic ? 'أحمد · الحارس ٣' : 'Ahmad · Tier 3 Guardian'}
+                </Text>
+                <Text style={[styles.riderStatus, { textAlign: alignText }]}>
+                  <ShieldCheck size={11} color={colors.lime} />{' '}
+                  {state.passType ? copy.activePass : copy.offPeak}
+                </Text>
+              </View>
+            </View>
+            <View style={[styles.wallet, { flexDirection: directionRow }]}>
+              <Wallet size={15} color={colors.lime} />
+              <View>
+                <Text style={[styles.walletCaption, { textAlign: alignText }]}>{copy.wallet}</Text>
+                <Text style={styles.walletValue} testID="wallet-balance">
+                  <Text style={styles.numeric}>{state.walletJod.toFixed(2)} JOD</Text>
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={[styles.sectionHeading, { flexDirection: directionRow }]}>
+            <View>
+              <Text style={[styles.eyebrow, { textAlign: alignText }]}>{copy.routeMap}</Text>
+              <Text style={[styles.pageTitle, { textAlign: alignText }]}>{copy.routeTitle}</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={copy.swap}
+              testID="swap-directions"
+              style={[styles.swapButton, { borderColor: colors.borderPurple }]}
+              onPress={() => setReverseDirection((value) => !value)}
+            >
+              <ArrowLeftRight size={17} color={colors.lavender} />
+            </Pressable>
+          </View>
+
+          <View style={[styles.routeEndpoints, { flexDirection: directionRow }]}>
+            <View style={[styles.endpoint, { flexDirection: directionRow }]}>
+              <MapPin size={15} color={colors.lime} />
+              <Text style={styles.endpointText}>
+                {reverseDirection ? copy.destination : copy.location}
+              </Text>
+            </View>
+            <ArrowRight size={15} color={colors.mutedForeground} />
+            <View style={[styles.endpoint, { flexDirection: directionRow }]}>
+              <MapPin size={15} color={colors.magenta} />
+              <Text style={styles.endpointText}>
+                {reverseDirection ? copy.location : copy.destination}
+              </Text>
+            </View>
+          </View>
+
+          <View style={[styles.mapCard, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+            <CampusMap
+              onScooterPress={openPassport}
+              brokenScooterIds={state.brokenScooterIds}
+              wet={state.weather === 'wet' || state.ride.recovered}
+            />
+            <View style={[styles.mapLegend, { flexDirection: directionRow }]}>
+              <Legend color={colors.lime} text={isArabic ? 'مسار آمن' : 'Safe route'} />
+              <Legend color={colors.warning} text={isArabic ? 'خطر' : 'Hazard'} />
+              <Legend color={colors.cyan} text={copy.recoveryLabel} />
+              {state.weather === 'wet' ? (
+                <View style={styles.legendItem}>
+                  <CloudRain size={12} color={colors.warning} />
+                  <Text style={styles.legendText}>{copy.rainRoute}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[styles.coordinates, NUMERIC_STYLE]}>
+              32.0435° N, 35.9012° E · {isArabic ? 'مسار محفوظ بلا اتصال' : 'Cached route · Offline safe'}
+            </Text>
+          </View>
+
+          {currentRide.status === 'active' ? (
+            <View style={[styles.activeRideCard, { backgroundColor: colors.surfacePurple, borderColor: colors.magenta }]}>
+              <View style={[styles.sectionTitleRow, { flexDirection: directionRow }]}>
+                <View style={[styles.iconBubble, { backgroundColor: colors.magenta }]}>
+                  <Zap size={17} color={colors.white} />
+                </View>
+                <View style={styles.flexOne}>
+                  <Text style={[styles.cardTitle, { textAlign: alignText }]}>{copy.activeRide}</Text>
+                  <Text style={[styles.bodyMuted, { textAlign: alignText }]}>
+                    {isArabic ? 'تفريغ البطارية مباشر ضمن المحاكاة' : 'Simulated live battery drain'}
+                  </Text>
+                </View>
+                <Text style={[styles.segmentValue, NUMERIC_STYLE]}>{Math.min(currentRide.segment * 12, 36)}%</Text>
+              </View>
+              <View style={[styles.progressTrack, { backgroundColor: colors.borderPurple }]}>
+                <View style={[styles.progressFill, { backgroundColor: colors.lime, width: `${Math.max(8, (currentRide.segment / 3) * 100)}%` }]} />
+              </View>
+              <View style={[styles.rideActionRow, { flexDirection: directionRow }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  testID="report-hidden-hill"
+                  style={[styles.secondaryAction, { borderColor: colors.borderPurple }]}
+                  onPress={reportHill}
+                  disabled={currentRide.incidentReported}
+                >
+                  <Text style={styles.secondaryActionText}>
+                    {currentRide.incidentReported ? copy.pendingReview : copy.reportHill}
+                  </Text>
+                </Pressable>
+                {currentRide.segment < 3 ? (
+                  <Pressable accessibilityRole="button" testID="advance-ride" style={[styles.primaryAction, styles.compactAction, { backgroundColor: colors.magenta }]} onPress={advanceRide}>
+                    <Text style={styles.primaryActionText}>{copy.completeSegment}</Text>
+                    <ChevronRight size={16} color={colors.white} />
+                  </Pressable>
+                ) : null}
+              </View>
+              {currentRide.incidentReported ? (
+                <View style={[styles.incidentBox, { backgroundColor: colors.deepPurple }]}>
+                  <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{copy.reported}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    testID="confirm-operator-review"
+                    style={[styles.inlineConfirm, { flexDirection: directionRow }]}
+                    onPress={confirmHillReport}
+                    disabled={currentRide.incidentApproved}
+                  >
+                    <Check size={14} color={colors.lime} />
+                    <Text style={styles.inlineConfirmText}>
+                      {currentRide.incidentApproved
+                        ? (isArabic ? 'تمت الموافقة · +0.75 دينار' : 'Approved · +0.75 JOD')
+                        : copy.operatorConfirm}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              {!currentRide.recovered ? (
+                <Pressable
+                  accessibilityRole="button"
+                  testID="activate-route-recovery"
+                  style={[styles.recoveryButton, { borderColor: colors.cyan }]}
+                  onPress={activateRecovery}
+                >
+                  <RouteIcon size={14} color={colors.cyan} />
+                  <Text style={[styles.recoveryText, { color: colors.cyan }]}>{copy.recovery}</Text>
+                </Pressable>
+              ) : (
+                <Text style={[styles.recoveryActive, { color: colors.cyan }]}>{copy.recoveryLabel} · +30 m</Text>
+              )}
+              {currentRide.segment >= 3 ? (
+                <View style={styles.feedbackBlock}>
+                  <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.rateRide}</Text>
+                  <View style={[styles.feedbackRow, { flexDirection: directionRow }]}>
+                    <FeedbackButton label={copy.smooth} color={colors.eligible} onPress={() => openFeedback('smooth')} testID="feedback-smooth" />
+                    <FeedbackButton label={copy.weak} color={colors.warning} onPress={() => openFeedback('weak')} testID="feedback-weak" />
+                    <FeedbackButton label={copy.broken} color={colors.excluded} onPress={() => openFeedback('broken')} testID="feedback-broken" />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {currentRide.status === 'feedback' ? (
+            <View style={[styles.feedbackDoneCard, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+              <View style={[styles.sectionTitleRow, { flexDirection: directionRow }]}>
+                <View style={[styles.iconBubble, { backgroundColor: currentRide.feedback === 'broken' ? colors.warning : colors.eligible }]}>
+                  <Check size={17} color={colors.white} />
+                </View>
+                <Text style={[styles.bodyStrong, styles.flexOne, { textAlign: alignText }]}>
+                  {currentRide.feedback === 'broken' ? copy.brokenFinish : copy.smoothFinish}
+                </Text>
+              </View>
+              <Pressable accessibilityRole="button" testID="dismiss-ride-feedback" style={[styles.secondaryAction, { borderColor: colors.borderPurple }]} onPress={() => setMode('trips')}>
+                <Text style={styles.secondaryActionText}>{copy.done} · {copy.trips}</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {state.mode === 'instant' && currentRide.status !== 'active' && currentRide.status !== 'feedback' ? (
+            <View style={[styles.matchCard, { backgroundColor: colors.white }]}>
+              <View style={[styles.sectionTitleRow, { flexDirection: directionRow }]}>
+                <View style={[styles.iconBubble, { backgroundColor: selectedScooter ? colors.lime : colors.excluded }]}>
+                  {selectedScooter ? <Sparkles size={17} color={colors.deepPurple} /> : <CircleHelp size={17} color={colors.white} />}
+                </View>
+                <View style={styles.flexOne}>
+                  <Text style={[styles.matchEyebrow, { textAlign: alignText }]}>{selectedScooter ? copy.ready : copy.noRide}</Text>
+                  <Text style={[styles.matchHeadline, { textAlign: alignText, color: colors.deepPurple }]}>
+                    {selectedScooter ? copy.readyCopy : (isArabic ? 'سلامتك أولاً، لا يوجد خيار آمن الآن.' : 'Safety comes first. No safe scooter is available right now.')}
+                  </Text>
+                </View>
+              </View>
+
+              {selectedScooter ? (
+                <>
+                  <View style={[styles.assignedUnit, { flexDirection: directionRow, backgroundColor: colors.lavender }]}>
+                    <View style={[styles.scooterGlyph, { backgroundColor: colors.deepPurple }]}>
+                      <Bike size={18} color={colors.lime} />
+                    </View>
+                    <View style={styles.flexOne}>
+                      <Text style={[styles.assignedName, { textAlign: alignText, color: colors.deepPurple }]}>{selectedScooter.scooter.name} · {isArabic ? 'الوحدة' : 'Unit'} {selectedScooter.scooter.id}</Text>
+                      <Text style={[styles.assignedMeta, { textAlign: alignText, color: colors.deepPurple }]}>
+                        {route.distanceKm.toFixed(1)} km · +{route.elevationGainM} m · +{route.gradePct}%
+                      </Text>
+                    </View>
+                    <Pressable accessibilityRole="button" accessibilityLabel={copy.passport} testID="passport-open-recommended" onPress={() => openPassport(selectedScooter.scooter.id)}>
+                      <ChevronRight size={19} color={colors.deepPurple} />
+                    </Pressable>
+                  </View>
+                  <View style={[styles.telemetryRow, { flexDirection: directionRow }]}>
+                    <Telemetry label={copy.arrival} value={`${formatNumber(selectedScooter.arrivalPercent)}%`} color={colors.deepPurple} />
+                    <Telemetry label={copy.battery} value={`${formatNumber(selectedScooter.remainingEnergyWh, 1)} Wh`} color={colors.deepPurple} />
+                    <Telemetry label={copy.fare} value={`${fare.toFixed(2)} JOD`} color={colors.deepPurple} />
+                  </View>
+                  <View style={[styles.gateSummary, { flexDirection: directionRow }]}>
+                    <ShieldCheck size={14} color={colors.eligible} />
+                    <Text style={[styles.gateSummaryText, { color: colors.deepPurple }]}>{copy.gates} · {selectedScooter.gates.filter((gate) => gate.passed).length}/5</Text>
+                    <Text style={[styles.numeric, styles.energySummary, { color: colors.deepPurple }]}>{selectedScooter.tripEnergyWh.toFixed(1)} Wh trip</Text>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View style={[styles.emptyExplain, { backgroundColor: '#FFF1F2' }]}>
+                    {assessments.map((assessment) => {
+                      const failedGate = assessment.gates.find((gate) => !gate.passed);
+                      return (
+                        <Text key={assessment.scooter.id} style={[styles.explainText, { color: colors.deepPurple, textAlign: alignText }]}>
+                          {assessment.scooter.name}: {failedGate?.name ?? 'Unavailable'} — {failedGate?.detail ?? 'not in service'}
+                        </Text>
+                      );
+                    })}
+                  </View>
+                  <Text style={[styles.carBackup, { textAlign: alignText }]}>{copy.carBackup}</Text>
+                </>
+              )}
+
+              {currentRide.status === 'evaluating' ? (
+                <View style={[styles.evaluatingButton, { backgroundColor: colors.surfacePurple }]}>
+                  <Text style={styles.primaryActionText}>{copy.evaluating}</Text>
+                </View>
+              ) : currentRide.status === 'assigned' ? (
+                <Pressable accessibilityRole="button" testID="start-assigned-ride" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={startAssignedRide}>
+                  <Text style={styles.primaryActionText}>{copy.startRide}</Text>
+                  <ArrowRight size={17} color={colors.white} />
+                </Pressable>
+              ) : selectedScooter ? (
+                <Pressable accessibilityRole="button" testID="request-scooter" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={() => requestRide(selectedScooter.scooter.id)} disabled={!hydrated}>
+                  <Text style={styles.primaryActionText}>{copy.request}</Text>
+                  <ArrowRight size={17} color={colors.white} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          {state.mode === 'route' ? (
+            <View style={[styles.darkCard, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+              <SectionHeader icon={<Compass size={17} color={colors.lime} />} title={copy.route} align={alignText} />
+              <View style={[styles.segmentedControl, { flexDirection: directionRow, backgroundColor: colors.deepPurple }]}>
+                {(['A', 'B'] as RouteId[]).map((id) => (
+                  <Pressable key={id} accessibilityRole="button" testID={`route-${id.toLowerCase()}`} style={[styles.segmentButton, state.routeId === id && { backgroundColor: colors.lime }]} onPress={() => setRoute(id)}>
+                    <Text style={[styles.segmentLabel, { color: state.routeId === id ? colors.deepPurple : colors.lavender }]}>{id === 'A' ? copy.routeA : copy.routeB}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <View style={[styles.routeStats, { flexDirection: directionRow }]}>
+                <Text style={styles.routeStatText}><Text style={styles.numeric}>{route.distanceKm.toFixed(1)} km</Text></Text>
+                <Text style={styles.routeStatText}><Text style={styles.numeric}>+{route.elevationGainM} m</Text></Text>
+                <Text style={styles.routeStatText}><Text style={styles.numeric}>~{route.gradePct}%</Text></Text>
+              </View>
+              {route.profileNote ? <Text style={[styles.profileNote, { textAlign: alignText }]}>{copy.modeled}</Text> : null}
+              <View style={[styles.lectureToggle, { flexDirection: directionRow }]}>
+                <Pressable accessibilityRole="button" testID="schedule-now" style={[styles.scheduleChoice, !lectureMode && { backgroundColor: colors.deepPurple }]} onPress={() => setLectureMode(false)}>
+                  <Sun size={14} color={!lectureMode ? colors.lime : colors.lavender} />
+                  <Text style={styles.scheduleText}>{copy.now}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" testID="schedule-lecture" style={[styles.scheduleChoice, lectureMode && { backgroundColor: colors.deepPurple }]} onPress={() => setLectureMode(true)}>
+                  <Clock3 size={14} color={lectureMode ? colors.lime : colors.lavender} />
+                  <Text style={styles.scheduleText}>{copy.lecture}</Text>
+                </Pressable>
+              </View>
+              <Pressable accessibilityRole="button" testID="rush-toggle" style={[styles.rushToggle, { flexDirection: directionRow }]} onPress={() => setRushHour(!state.rushHour)}>
+                <Text style={styles.rushLabel}>{state.rushHour ? copy.rush : copy.peak}</Text>
+                <Text style={[styles.fareValue, NUMERIC_STYLE]}>{fare.toFixed(2)} JOD</Text>
+                <Text style={styles.discountHint}>{state.passType ? '−40%' : (state.rushHour ? '0%' : '—')}</Text>
+              </Pressable>
+              {walkMeters > 0 ? (
+                <View style={[styles.walkBox, { flexDirection: directionRow, borderColor: colors.cyan }]}>
+                  <Footprints size={17} color={colors.cyan} />
+                  <View style={styles.flexOne}>
+                    <Text style={[styles.walkTitle, { textAlign: alignText }]}>{copy.smartWalk}</Text>
+                    <Text style={[styles.walkCopy, { textAlign: alignText }]}>
+                      {copy.walkBypass} <Text style={[styles.numeric, styles.walkCopy]}>{walkMeters} m</Text> {isArabic ? 'لتجاوز الجزء الحاد' : 'to bypass the steep segment'} · {copy.discount}
+                    </Text>
+                  </View>
+                  <Text style={[styles.numeric, styles.walkFare]}>{(fare * 0.7).toFixed(2)} JOD</Text>
+                </View>
+              ) : null}
+              {activeBooking ? (
+                <View style={styles.bookingRow}>
+                  <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.upcoming} · 10:50 AM</Text>
+                  <View style={[styles.rideActionRow, { flexDirection: directionRow }]}>
+                    <Pressable accessibilityRole="button" testID="cancel-reservation" style={[styles.secondaryAction, { borderColor: colors.borderPurple }]} onPress={() => { cancelBooking(activeBooking.id); showNotice(copy.refund); }}>
+                      <Text style={styles.secondaryActionText}>{copy.cancel}</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" testID="start-prepaid-ride" style={[styles.primaryAction, styles.compactAction, { backgroundColor: colors.magenta }]} onPress={() => selectedScooter && startBooking(activeBooking.id, selectedScooter.scooter.id)} disabled={!selectedScooter}>
+                      <Text style={styles.primaryActionText}>{copy.startPrepaid}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Pressable accessibilityRole="button" testID="reserve-route" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={createReservation} disabled={!hydrated}>
+                  <Text style={styles.primaryActionText}>{copy.reserve}</Text>
+                  <CreditCard size={16} color={colors.white} />
+                </Pressable>
+              )}
+            </View>
+          ) : null}
+
+          {state.mode === 'trips' ? (
+            <View style={[styles.darkCard, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+              <SectionHeader icon={<Clock3 size={17} color={colors.lime} />} title={copy.trips} align={alignText} />
+              {activeBooking ? (
+                <View style={[styles.tripItem, { flexDirection: directionRow, borderColor: colors.borderPurple }]}>
+                  <View style={[styles.tripIcon, { backgroundColor: colors.deepPurple }]}><Clock3 size={17} color={colors.lime} /></View>
+                  <View style={styles.flexOne}>
+                    <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.upcoming} · {activeBooking.routeId === 'A' ? copy.routeA : copy.routeB}</Text>
+                    <Text style={[styles.bodyMuted, { textAlign: alignText }]}>10:50 AM · <Text style={styles.numeric}>{activeBooking.fareJod.toFixed(2)} JOD</Text></Text>
+                  </View>
+                  <Pressable accessibilityRole="button" testID="trip-cancel" onPress={() => cancelBooking(activeBooking.id)}><X size={18} color={colors.lavender} /></Pressable>
+                </View>
+              ) : null}
+              {state.trips.length === 0 && !activeBooking ? (
+                <View style={styles.emptyTrips}>
+                  <View style={[styles.tripIcon, { backgroundColor: colors.deepPurple }]}><RouteIcon size={20} color={colors.lavender} /></View>
+                  <Text style={[styles.bodyMuted, { textAlign: 'center' }]}>{copy.noTrips}</Text>
+                </View>
+              ) : null}
+              {state.trips.map((trip) => (
+                <View key={trip.id} style={[styles.tripItem, { flexDirection: directionRow, borderColor: colors.borderPurple }]}>
+                  <View style={[styles.tripIcon, { backgroundColor: colors.deepPurple }]}><Bike size={17} color={trip.feedback === 'broken' ? colors.warning : colors.lime} /></View>
+                  <View style={styles.flexOne}>
+                    <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{trip.routeId === 'A' ? copy.routeA : copy.routeB} · Unit {trip.scooterId}</Text>
+                    <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{new Date(trip.completedAt).toLocaleDateString(isArabic ? 'ar-JO' : 'en-US')} · {trip.feedback === 'broken' ? copy.broken : trip.feedback === 'weak' ? copy.weak : copy.smooth}</Text>
+                  </View>
+                  <ChevronRight size={17} color={colors.mutedForeground} />
+                </View>
+              ))}
+              {state.trips[0] ? (
+                <View style={[styles.rewardActions, { flexDirection: directionRow }]}>
+                  <Pressable accessibilityRole="button" testID="claim-deficit-reward" style={[styles.rewardClaim, { borderColor: colors.borderPurple }]} onPress={() => claimDeficitReward(state.trips[0].id)} disabled={state.claimedDeficitRideIds.includes(state.trips[0].id) || state.trips[0].feedback === 'broken'}>
+                    <Text style={styles.rewardClaimText}>{state.claimedDeficitRideIds.includes(state.trips[0].id) ? (isArabic ? 'تم الاستلام' : 'Claimed') : copy.rewardClaim}</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" testID="claim-parking-reward" style={[styles.rewardClaim, { borderColor: colors.borderPurple }]} onPress={() => claimParkingReward(state.trips[0].id)} disabled={state.claimedParkingRideIds.includes(state.trips[0].id) || state.trips[0].feedback === 'broken'}>
+                    <Text style={styles.rewardClaimText}>{state.claimedParkingRideIds.includes(state.trips[0].id) ? (isArabic ? 'تم الاستلام' : 'Claimed') : copy.parkingClaim}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+              {currentRideTrip ? (
+                <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{currentRide.feedback === 'broken' ? copy.brokenFinish : copy.smoothFinish}</Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={[styles.fiveGates, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+            <View style={[styles.sectionTitleRow, { flexDirection: directionRow }]}>
+              <ShieldCheck size={17} color={colors.lime} />
+              <Text style={[styles.gatesHeading, { textAlign: alignText }]}>{copy.gates}</Text>
+              <Text style={[styles.gateCount, NUMERIC_STYLE]}>
+                {eligible[0]?.gates.filter((gate) => gate.passed).length ?? 0}/5
+              </Text>
+            </View>
+            {assessments.length > 0 ? (
+              <View style={[styles.gateGrid, { flexDirection: directionRow }]}>
+                {assessments[0].gates.map((gate) => (
+                  <View key={gate.name} style={[styles.gatePill, { flexDirection: directionRow }]}>
+                    <View style={[styles.gateDot, { backgroundColor: gate.passed ? colors.eligible : colors.excluded }]} />
+                    <Text style={styles.gatePillText}>{gate.name}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.bodyMuted}>{isArabic ? 'لا توجد وحدات متاحة' : 'No units currently in service'}</Text>
+            )}
+          </View>
+
+          <Text style={[styles.footerNotice, { textAlign: 'center' }]}>{copy.simulation}</Text>
+        </ScrollView>
+
+        <Pressable
+          accessibilityRole="button"
+          testID="judge-sandbox-open"
+          style={[styles.sandboxFab, { backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple, bottom: Platform.OS === 'web' ? 93 : 78 }]}
+          onPress={() => setSheet('sandbox')}
+        >
+          <Gauge size={14} color={colors.lime} />
+          <Text style={styles.sandboxLabel}>{copy.judge}</Text>
+        </Pressable>
+
+        <View style={[styles.bottomSwitcher, { flexDirection: directionRow, backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
+          <ModeButton active={state.mode === 'instant'} label={copy.instant} icon={<Zap size={17} />} onPress={() => setMode('instant')} colors={colors} testID="mode-instant" />
+          <ModeButton active={state.mode === 'route'} label={copy.route} icon={<Compass size={17} />} onPress={() => setMode('route')} colors={colors} testID="mode-route" />
+          <ModeButton active={state.mode === 'trips'} label={copy.trips} icon={<Clock3 size={17} />} onPress={() => setMode('trips')} colors={colors} testID="mode-trips" />
+        </View>
+      </View>
+
+      {notice ? (
+        <View accessibilityLiveRegion="polite" style={[styles.notice, { backgroundColor: colors.lime }]}>
+          <Text style={[styles.noticeText, { color: colors.deepPurple }]}>{notice}</Text>
+        </View>
+      ) : null}
+
+      <Modal
+        visible={sheet !== null}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => setSheet(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSheet(null)} accessibilityLabel="Close dialog" />
+          <View style={[styles.sheet, { backgroundColor: colors.surfacePurple, paddingBottom: Math.max(20, insets.bottom + 14) }]}>
+            <View style={[styles.sheetHandle, { backgroundColor: colors.borderPurple }]} />
+            <View style={[styles.sheetHeader, { flexDirection: directionRow }]}>
+              <Text style={[styles.sheetTitle, { textAlign: alignText }]}>
+                {sheet === 'passport' ? copy.passport : sheet === 'sandbox' ? copy.judge : sheet === 'pass' ? copy.pass : copy.rewards}
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close" testID="sheet-close" onPress={() => setSheet(null)}>
+                <X size={22} color={colors.lavender} />
+              </Pressable>
+            </View>
+
+            {sheet === 'sandbox' ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={[styles.sheetSectionLabel, { textAlign: alignText }]}>{isArabic ? 'الطقس' : 'WEATHER'}</Text>
+                <View style={[styles.segmentedControl, { flexDirection: directionRow, backgroundColor: colors.deepPurple }]}>
+                  <ChoiceButton active={state.weather === 'dry'} label={copy.dry} icon={<Sun size={15} />} onPress={() => setWeather('dry')} colors={colors} testID="weather-dry" />
+                  <ChoiceButton active={state.weather === 'wet'} label={copy.wet} icon={<CloudRain size={15} />} onPress={() => setWeather('wet')} colors={colors} testID="weather-wet" />
+                </View>
+                <Text style={[styles.sheetSectionLabel, { textAlign: alignText }]}>{copy.weight}</Text>
+                <View style={[styles.weightControl, { flexDirection: directionRow, borderColor: colors.borderPurple }]}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Reduce rider weight" testID="weight-minus" style={[styles.weightButton, { backgroundColor: colors.deepPurple }]} onPress={() => setRiderWeight(state.riderWeightKg - 5)}>
+                    <Minus size={17} color={colors.lavender} />
+                  </Pressable>
+                  <Text style={[styles.weightValue, NUMERIC_STYLE]}>{state.riderWeightKg} kg</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Increase rider weight" testID="weight-plus" style={[styles.weightButton, { backgroundColor: colors.deepPurple }]} onPress={() => setRiderWeight(state.riderWeightKg + 5)}>
+                    <Plus size={17} color={colors.lavender} />
+                  </Pressable>
+                </View>
+                <Text style={[styles.bodyMuted, { textAlign: alignText, marginTop: 12 }]}>
+                  {isArabic ? 'تتحدث نتائج البوابات والخريطة فوراً وفق الوزن والطقس.' : 'Safety gates and map update immediately when weight or weather changes.'}
+                </Text>
+              </ScrollView>
+            ) : null}
+
+            {sheet === 'passport' ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <PassportDetails
+                  scooter={SCOOTERS.find((item) => item.id === passportId) ?? SCOOTERS[1]}
+                  assessment={assessments.find((item) => item.scooter.id === passportId)}
+                  isBroken={state.brokenScooterIds.includes(passportId)}
+                  colors={colors}
+                  copy={copy}
+                  alignText={alignText}
+                />
+              </ScrollView>
+            ) : null}
+
+            {sheet === 'pass' ? (
+              <View>
+                <View style={[styles.passSummary, { backgroundColor: colors.deepPurple }]}>
+                  <Ticket size={20} color={colors.lime} />
+                  <View style={styles.flexOne}>
+                    <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.activePass}</Text>
+                    <Text style={[styles.bodyMuted, { textAlign: alignText }]}>
+                      {isArabic ? '0.45 → 0.27 دينار خارج الذروة · 0.56 → 0.34 وقت الذروة' : '0.45 → 0.27 JOD off-peak · 0.56 → 0.34 JOD rush'}
+                    </Text>
+                  </View>
+                </View>
+                {state.passType ? (
+                  <Text style={[styles.bodyStrong, { textAlign: alignText, marginTop: 18 }]}>
+                    {isArabic ? 'البطاقة مفعلة بالفعل' : `${state.passType === 'weekly' ? 'Weekly' : 'Monthly'} pass is active`}
+                  </Text>
+                ) : (
+                  <View style={styles.passOptions}>
+                    <PassOption label={copy.weekly} onPress={() => { if (!buyPass('weekly')) showNotice(copy.balanceLow); else showNotice(isArabic ? 'تم تفعيل البطاقة الأسبوعية' : 'Weekly pass activated'); }} colors={colors} testID="buy-weekly-pass" />
+                    <PassOption label={copy.monthly} onPress={() => { if (!buyPass('monthly')) showNotice(copy.balanceLow); else showNotice(isArabic ? 'تم تفعيل البطاقة الشهرية' : 'Monthly pass activated'); }} colors={colors} testID="buy-monthly-pass" />
+                  </View>
+                )}
+              </View>
+            ) : null}
+
+            {sheet === 'rewards' ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <View style={[styles.pointsBanner, { backgroundColor: colors.deepPurple }]}>
+                  <Award size={21} color={colors.lime} />
+                  <View>
+                    <Text style={styles.walletCaption}>{copy.points}</Text>
+                    <Text style={[styles.pointsValue, NUMERIC_STYLE]}>{state.rewardPoints} <Text style={styles.pointsUnit}>pts</Text></Text>
+                  </View>
+                </View>
+                {currentRideTrip ? (
+                  <View style={styles.passOptions}>
+                    <RewardAction label={copy.rewardClaim} disabled={state.claimedDeficitRideIds.includes(currentRideTrip) || currentRide.feedback === 'broken'} onPress={() => claimDeficitReward(currentRideTrip)} colors={colors} testID="modal-claim-zone-reward" />
+                    <RewardAction label={copy.parkingClaim} disabled={state.claimedParkingRideIds.includes(currentRideTrip) || currentRide.feedback === 'broken'} onPress={() => claimParkingReward(currentRideTrip)} colors={colors} testID="modal-claim-parking-reward" />
+                  </View>
+                ) : (
+                  <Text style={[styles.bodyMuted, { textAlign: alignText, marginTop: 14 }]}>
+                    {isArabic ? 'أكمل رحلة صعود آمنة لفتح مكافآت الرحلة.' : 'Complete a safe uphill ride to unlock trip rewards.'}
+                  </Text>
+                )}
+                <View style={[styles.quizCard, { backgroundColor: colors.deepPurple }]}>
+                  <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.quiz}</Text>
+                  <View style={[styles.quizChoices, { flexDirection: directionRow }]}>
+                    <Pressable accessibilityRole="button" testID="quiz-same-climb" style={[styles.quizChoice, { borderColor: colors.borderPurple }]} onPress={() => answerQuiz(false)}>
+                      <Text style={styles.quizText}>{copy.same}</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" testID="quiz-different-climb" style={[styles.quizChoice, { borderColor: colors.lime }]} onPress={() => { answerQuiz(true); showNotice(state.quizClaimed ? copy.quizAlready : copy.quizEarned); }}>
+                      <Text style={[styles.quizText, { color: colors.lime }]}>{copy.rightAnswer}</Text>
+                    </Pressable>
+                  </View>
+                  {state.quizClaimed ? <Text style={styles.quizEarned}>{copy.quizAlready}</Text> : null}
+                </View>
+              </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const NUMERIC_STYLE = {
+  writingDirection: 'ltr' as const,
+  fontVariant: ['tabular-nums'] as const,
+};
+
+function Legend({ color, text }: { color: string; text: string }) {
+  return (
+    <View style={styles.legendItem}>
+      <View style={[styles.legendDot, { backgroundColor: color }]} />
+      <Text style={styles.legendText}>{text}</Text>
+    </View>
+  );
+}
+
+function SectionHeader({ icon, title, align }: { icon: React.ReactNode; title: string; align: 'left' | 'right' }) {
+  return (
+    <View style={styles.sectionTitleRow}>
+      {icon}
+      <Text style={[styles.cardTitle, { textAlign: align }]}>{title}</Text>
+    </View>
+  );
+}
+
+function Telemetry({ label, value, color }: { label: string; value: string; color: string }) {
+  return (
+    <View style={styles.telemetryItem}>
+      <Text style={[styles.telemetryLabel, { color }]}>{label}</Text>
+      <Text style={[styles.telemetryValue, { color }, NUMERIC_STYLE]}>{value}</Text>
+    </View>
+  );
+}
+
+function ModeButton({
+  active,
+  label,
+  icon,
+  onPress,
+  colors,
+  testID,
+}: {
+  active: boolean;
+  label: string;
+  icon: React.ReactElement;
+  onPress: () => void;
+  colors: ReturnType<typeof useColors>;
+  testID: string;
+}) {
+  return (
+    <Pressable accessibilityRole="button" testID={testID} onPress={onPress} style={[styles.modeButton, active && { backgroundColor: colors.deepPurple }]}>
+      {React.cloneElement(icon, { color: active ? colors.lime : colors.mutedForeground } as { color: string })}
+      <Text style={[styles.modeLabel, { color: active ? colors.white : colors.mutedForeground }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function FeedbackButton({ label, color, onPress, testID }: { label: string; color: string; onPress: () => void; testID: string }) {
+  return (
+    <Pressable accessibilityRole="button" testID={testID} onPress={onPress} style={[styles.feedbackButton, { borderColor: color }]}>
+      <Text style={[styles.feedbackButtonText, { color }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function ChoiceButton({
+  active,
+  label,
+  icon,
+  onPress,
+  colors,
+  testID,
+}: {
+  active: boolean;
+  label: string;
+  icon: React.ReactNode;
+  onPress: () => void;
+  colors: ReturnType<typeof useColors>;
+  testID: string;
+}) {
+  return (
+    <Pressable accessibilityRole="button" testID={testID} onPress={onPress} style={[styles.choiceButton, active && { backgroundColor: colors.magenta }]}>
+      {icon}
+      <Text style={[styles.segmentLabel, { color: colors.white }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function PassOption({ label, onPress, colors, testID }: { label: string; onPress: () => void; colors: ReturnType<typeof useColors>; testID: string }) {
+  return (
+    <Pressable accessibilityRole="button" testID={testID} style={[styles.passOption, { borderColor: colors.borderPurple }]} onPress={onPress}>
+      <Text style={styles.bodyStrong}>{label}</Text>
+      <ChevronRight size={18} color={colors.lime} />
+    </Pressable>
+  );
+}
+
+function RewardAction({ label, disabled, onPress, colors, testID }: { label: string; disabled: boolean; onPress: () => void; colors: ReturnType<typeof useColors>; testID: string }) {
+  return (
+    <Pressable accessibilityRole="button" testID={testID} disabled={disabled} style={[styles.rewardAction, { borderColor: colors.borderPurple, opacity: disabled ? 0.45 : 1 }]} onPress={onPress}>
+      <Star size={15} color={colors.lime} />
+      <Text style={styles.rewardClaimText}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function PassportDetails({
+  scooter,
+  assessment,
+  isBroken,
+  colors,
+  copy,
+  alignText,
+}: {
+  scooter: (typeof SCOOTERS)[number];
+  assessment: ReturnType<typeof assessScooter> | undefined;
+  isBroken: boolean;
+  colors: ReturnType<typeof useColors>;
+  copy: (typeof translations)['en'] | (typeof translations)['ar'];
+  alignText: 'left' | 'right';
+}) {
+  return (
+    <View>
+      <View style={[styles.passportHero, { backgroundColor: colors.deepPurple }]}>
+        <View style={[styles.passportBike, { backgroundColor: colors.surfacePurple }]}>
+          <Bike size={27} color={colors.lime} />
+        </View>
+        <View style={styles.flexOne}>
+          <Text style={[styles.passportName, { textAlign: alignText }]}>{scooter.name}</Text>
+          <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{scooter.tier} · Unit {scooter.id} · {isBroken ? 'Out of service' : 'Ready'}</Text>
+        </View>
+        <BatteryCharging size={20} color={colors.lime} />
+      </View>
+      <View style={[styles.batteryChartCard, { backgroundColor: colors.deepPurple }]}>
+        <View style={[styles.batteryChartHeading, { flexDirection: 'row' }]}>
+          <Text style={styles.sheetSectionLabel}>{copy.batteryHealth}</Text>
+          <Text style={[styles.chartValue, NUMERIC_STYLE]}>{Math.round(scooter.stateOfHealth * 100)}% SOH</Text>
+        </View>
+        <Svg width="100%" height={78} viewBox="0 0 300 78">
+          <Path d="M0 63 H300" stroke={colors.borderPurple} strokeWidth="1" />
+          <Path d="M0 18 H300" stroke={colors.borderPurple} strokeWidth="1" strokeDasharray="4 5" />
+          <Path d="M4 57 C36 53 41 32 72 39 S111 58 143 36 S182 19 210 31 S253 48 296 17 L296 71 L4 71 Z" fill={colors.magenta} opacity="0.18" />
+          <Path d="M4 57 C36 53 41 32 72 39 S111 58 143 36 S182 19 210 31 S253 48 296 17" stroke={colors.lime} strokeWidth="3" fill="none" strokeLinecap="round" />
+        </Svg>
+        <View style={[styles.chartFooter, { flexDirection: 'row' }]}>
+          <Text style={styles.chartCaption}>30 DAYS AGO</Text>
+          <Text style={styles.chartCaption}>TODAY</Text>
+        </View>
+      </View>
+      <View style={[styles.passportStats, { flexDirection: 'row' }]}>
+        <PassportStat label="SOC" value={`${Math.round(scooter.stateOfCharge * 100)}%`} colors={colors} />
+        <PassportStat label="MOTOR" value={`${scooter.motorW} W`} colors={colors} />
+        <PassportStat label="TEMP" value={`${scooter.motorTempC}°C`} colors={colors} />
+      </View>
+      <Text style={[styles.sheetSectionLabel, { marginTop: 19 }]}>{copy.capability}</Text>
+      {assessment ? assessment.gates.map((gate) => (
+        <View key={gate.name} style={[styles.passportGate, { flexDirection: 'row', borderColor: colors.borderPurple }]}>
+          <View style={[styles.gateDot, { backgroundColor: gate.passed ? colors.eligible : colors.excluded }]} />
+          <View style={styles.flexOne}>
+            <Text style={styles.passportGateTitle}>{gate.name}</Text>
+            <Text style={styles.passportGateDetail}>{gate.detail}</Text>
+          </View>
+          <Text style={[styles.passportGateStatus, { color: gate.passed ? colors.eligible : colors.excluded }]}>{gate.passed ? 'PASS' : 'FAIL'}</Text>
+        </View>
+      )) : (
+        <Text style={styles.bodyMuted}>{isBroken ? 'Grounded after rider feedback.' : 'Choose a route to calculate capability.'}</Text>
+      )}
+      <Text style={[styles.sheetSectionLabel, { marginTop: 19 }]}>{copy.history}</Text>
+      <View style={[styles.maintenanceRow, { borderColor: colors.borderPurple }]}>
+        <Clock3 size={15} color={colors.lavender} />
+        <Text style={styles.bodyMuted}>{copy.noHistory}</Text>
+      </View>
+    </View>
+  );
+}
+
+function PassportStat({ label, value, colors }: { label: string; value: string; colors: ReturnType<typeof useColors> }) {
+  return (
+    <View style={[styles.passportStat, { backgroundColor: colors.deepPurple }]}>
+      <Text style={styles.telemetryLabel}>{label}</Text>
+      <Text style={[styles.passportStatValue, NUMERIC_STYLE]}>{value}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: { flex: 1 },
+  page: { flex: 1 },
+  header: {
+    paddingHorizontal: 18,
+    paddingTop: 8,
+    paddingBottom: 12,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  brandGroup: { alignItems: 'center', gap: 9 },
+  brandMark: { width: 36, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  brandName: { color: '#FFFFFF', fontSize: 19, lineHeight: 21, fontWeight: '800', letterSpacing: -0.7 },
+  brandSub: { color: '#D7C4F2', fontSize: 8, fontWeight: '800', letterSpacing: 1.6 },
+  headerActions: { alignItems: 'center', gap: 7 },
+  languagePill: { height: 34, minWidth: 42, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 12, paddingHorizontal: 9 },
+  languageLabel: { color: '#F3E8FF', fontSize: 11, fontWeight: '700' },
+  headerIconButton: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  scroll: { flex: 1 },
+  scrollContent: { paddingHorizontal: 16, paddingBottom: 112, gap: 14 },
+  riderStrip: { minHeight: 66, paddingHorizontal: 12, paddingVertical: 10, alignItems: 'center', justifyContent: 'space-between', borderRadius: 17, borderWidth: 1 },
+  riderIdentity: { alignItems: 'center', gap: 9 },
+  avatar: { width: 37, height: 37, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { fontSize: 16, fontWeight: '800' },
+  riderName: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  riderStatus: { color: '#C6F932', fontSize: 9, fontWeight: '700', marginTop: 4 },
+  wallet: { alignItems: 'center', gap: 7 },
+  walletCaption: { color: '#BCA6D5', fontSize: 8, letterSpacing: 0.9, fontWeight: '700' },
+  walletValue: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginTop: 2 },
+  numeric: { writingDirection: 'ltr', fontVariant: ['tabular-nums'] },
+  sectionHeading: { alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
+  eyebrow: { color: '#C6F932', fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },
+  pageTitle: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', letterSpacing: -0.6, marginTop: 3 },
+  swapButton: { width: 37, height: 37, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  routeEndpoints: { alignItems: 'center', justifyContent: 'space-between', marginTop: -5 },
+  endpoint: { alignItems: 'center', gap: 5 },
+  endpointText: { color: '#F3E8FF', fontSize: 10, fontWeight: '600' },
+  mapCard: { padding: 7, borderRadius: 22, borderWidth: 1 },
+  mapLegend: { flexWrap: 'wrap', gap: 11, paddingHorizontal: 7, paddingTop: 10, alignItems: 'center' },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendDot: { width: 7, height: 7, borderRadius: 4 },
+  legendText: { color: '#D7C4F2', fontSize: 8, fontWeight: '600' },
+  coordinates: { color: '#BCA6D5', fontSize: 8, paddingHorizontal: 7, paddingTop: 7, paddingBottom: 3 },
+  matchCard: { padding: 15, borderRadius: 22, gap: 13 },
+  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  iconBubble: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  flexOne: { flex: 1 },
+  matchEyebrow: { color: '#10B981', fontSize: 9, fontWeight: '900', letterSpacing: 0.9 },
+  matchHeadline: { fontSize: 13, fontWeight: '700', marginTop: 4, lineHeight: 18 },
+  assignedUnit: { borderRadius: 15, padding: 10, alignItems: 'center', gap: 9 },
+  scooterGlyph: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  assignedName: { fontSize: 11, fontWeight: '800' },
+  assignedMeta: { fontSize: 9, marginTop: 3, fontWeight: '600' },
+  telemetryRow: { justifyContent: 'space-between', gap: 6 },
+  telemetryItem: { flex: 1 },
+  telemetryLabel: { color: '#765F93', fontSize: 8, fontWeight: '800', letterSpacing: 0.6 },
+  telemetryValue: { fontSize: 12, fontWeight: '900', marginTop: 3 },
+  gateSummary: { alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: '#E9DCF7', paddingTop: 10 },
+  gateSummaryText: { fontSize: 8, fontWeight: '800', letterSpacing: 0.7 },
+  energySummary: { marginLeft: 'auto', fontSize: 9, fontWeight: '700' },
+  primaryAction: { minHeight: 48, borderRadius: 15, paddingHorizontal: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
+  compactAction: { minHeight: 42, flex: 1 },
+  primaryActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  evaluatingButton: { minHeight: 48, borderRadius: 15, justifyContent: 'center', alignItems: 'center' },
+  emptyExplain: { padding: 11, borderRadius: 13, gap: 6 },
+  explainText: { fontSize: 9, lineHeight: 14, fontWeight: '600' },
+  carBackup: { color: '#765F93', fontSize: 9, fontWeight: '700' },
+  darkCard: { padding: 15, borderRadius: 22, borderWidth: 1, gap: 13 },
+  cardTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flex: 1 },
+  segmentedControl: { borderRadius: 14, padding: 4, gap: 5 },
+  segmentButton: { flex: 1, minHeight: 37, alignItems: 'center', justifyContent: 'center', borderRadius: 11 },
+  segmentLabel: { fontSize: 10, fontWeight: '800' },
+  routeStats: { justifyContent: 'space-between', gap: 8 },
+  routeStatText: { color: '#F3E8FF', fontSize: 12, fontWeight: '800' },
+  profileNote: { color: '#BCA6D5', fontSize: 9, marginTop: -8, fontStyle: 'italic' },
+  lectureToggle: { gap: 7 },
+  scheduleChoice: { flex: 1, minHeight: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6 },
+  scheduleText: { color: '#F3E8FF', fontSize: 9, fontWeight: '700' },
+  rushToggle: { backgroundColor: '#1E0A3C', borderRadius: 12, paddingHorizontal: 11, paddingVertical: 10, alignItems: 'center', gap: 8 },
+  rushLabel: { color: '#D7C4F2', fontSize: 9, fontWeight: '700', flex: 1 },
+  fareValue: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  discountHint: { color: '#C6F932', fontSize: 9, fontWeight: '800', minWidth: 24, textAlign: 'right' },
+  walkBox: { borderWidth: 1, borderRadius: 14, padding: 11, alignItems: 'center', gap: 9 },
+  walkTitle: { color: '#49D6D3', fontSize: 11, fontWeight: '800' },
+  walkCopy: { color: '#D7C4F2', fontSize: 9, lineHeight: 14, marginTop: 2 },
+  walkFare: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  bookingRow: { gap: 9 },
+  bodyStrong: { color: '#FFFFFF', fontSize: 12, fontWeight: '800', lineHeight: 18 },
+  bodyMuted: { color: '#BCA6D5', fontSize: 10, lineHeight: 16 },
+  secondaryAction: { minHeight: 41, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  secondaryActionText: { color: '#F3E8FF', fontSize: 10, fontWeight: '700' },
+  rideActionRow: { gap: 8, alignItems: 'center' },
+  tripItem: { borderTopWidth: 1, paddingTop: 12, paddingBottom: 4, alignItems: 'center', gap: 9 },
+  tripIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  emptyTrips: { alignItems: 'center', gap: 10, paddingVertical: 19 },
+  rewardActions: { flexWrap: 'wrap', gap: 7, paddingTop: 5 },
+  rewardClaim: { borderWidth: 1, borderRadius: 11, paddingVertical: 8, paddingHorizontal: 9 },
+  rewardClaimText: { color: '#D7C4F2', fontSize: 9, fontWeight: '700' },
+  fiveGates: { borderWidth: 1, borderRadius: 18, padding: 13, gap: 11 },
+  gatesHeading: { color: '#FFFFFF', fontSize: 10, letterSpacing: 0.8, fontWeight: '900', flex: 1 },
+  gateCount: { color: '#C6F932', fontSize: 11, fontWeight: '800' },
+  gateGrid: { flexWrap: 'wrap', gap: 7 },
+  gatePill: { width: '48%', alignItems: 'center', gap: 6 },
+  gateDot: { width: 7, height: 7, borderRadius: 4 },
+  gatePillText: { color: '#D7C4F2', fontSize: 8, fontWeight: '600', flex: 1 },
+  footerNotice: { color: '#8F79A9', fontSize: 8, lineHeight: 13, paddingHorizontal: 13, paddingBottom: 14 },
+  sandboxFab: { position: 'absolute', right: 16, minHeight: 34, borderRadius: 13, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6, elevation: 4 },
+  sandboxLabel: { color: '#F3E8FF', fontSize: 9, fontWeight: '700' },
+  bottomSwitcher: { marginHorizontal: 14, marginTop: 5, marginBottom: 3, minHeight: 61, borderRadius: 19, borderWidth: 1, alignItems: 'center', justifyContent: 'space-around', padding: 5 },
+  modeButton: { minHeight: 49, minWidth: 91, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  modeLabel: { fontSize: 8, fontWeight: '700' },
+  activeRideCard: { borderWidth: 1, borderRadius: 22, padding: 15, gap: 12 },
+  segmentValue: { color: '#C6F932', fontSize: 15, fontWeight: '900' },
+  progressTrack: { height: 6, borderRadius: 4, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 4 },
+  incidentBox: { padding: 11, borderRadius: 13, gap: 6 },
+  inlineConfirm: { alignItems: 'center', gap: 6 },
+  inlineConfirmText: { color: '#C6F932', fontSize: 10, fontWeight: '800' },
+  recoveryButton: { minHeight: 39, borderRadius: 12, borderWidth: 1, borderStyle: 'dashed', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  recoveryText: { fontSize: 10, fontWeight: '700' },
+  recoveryActive: { fontSize: 9, fontWeight: '800', textAlign: 'center' },
+  feedbackBlock: { gap: 8, paddingTop: 2 },
+  feedbackRow: { gap: 6 },
+  feedbackButton: { minHeight: 39, flex: 1, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  feedbackButtonText: { fontSize: 9, fontWeight: '800', textAlign: 'center' },
+  feedbackDoneCard: { borderWidth: 1, borderRadius: 19, padding: 13, gap: 11 },
+  notice: { position: 'absolute', bottom: 78, alignSelf: 'center', maxWidth: '88%', borderRadius: 13, paddingHorizontal: 14, paddingVertical: 10, elevation: 6 },
+  noticeText: { fontSize: 11, fontWeight: '800', textAlign: 'center' },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(12, 2, 26, 0.65)' },
+  sheet: { maxHeight: '84%', borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingHorizontal: 20, paddingTop: 10 },
+  sheetHandle: { width: 42, height: 4, borderRadius: 4, alignSelf: 'center', marginBottom: 15 },
+  sheetHeader: { alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  sheetTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', flex: 1 },
+  sheetSectionLabel: { color: '#BCA6D5', fontSize: 9, letterSpacing: 1, fontWeight: '800', marginBottom: 9 },
+  choiceButton: { flex: 1, minHeight: 41, borderRadius: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  weightControl: { minHeight: 68, borderWidth: 1, borderRadius: 17, alignItems: 'center', justifyContent: 'space-between', padding: 10 },
+  weightButton: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  weightValue: { color: '#FFFFFF', fontSize: 21, fontWeight: '900' },
+  passportHero: { borderRadius: 17, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  passportBike: { width: 47, height: 47, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  passportName: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  batteryChartCard: { borderRadius: 16, padding: 12, marginTop: 10 },
+  batteryChartHeading: { alignItems: 'center', justifyContent: 'space-between' },
+  chartValue: { color: '#C6F932', fontSize: 10, fontWeight: '800' },
+  chartFooter: { justifyContent: 'space-between' },
+  chartCaption: { color: '#8F79A9', fontSize: 7, fontWeight: '800', letterSpacing: 0.7 },
+  passportStats: { gap: 7, marginTop: 9 },
+  passportStat: { flex: 1, borderRadius: 13, padding: 10 },
+  passportStatValue: { color: '#FFFFFF', fontSize: 13, fontWeight: '900', marginTop: 4 },
+  passportGate: { borderWidth: 1, borderRadius: 12, padding: 9, alignItems: 'center', gap: 8, marginBottom: 7 },
+  passportGateTitle: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
+  passportGateDetail: { color: '#BCA6D5', fontSize: 8, marginTop: 2 },
+  passportGateStatus: { fontSize: 8, fontWeight: '900' },
+  maintenanceRow: { borderTopWidth: 1, paddingTop: 11, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  passSummary: { borderRadius: 16, padding: 13, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  passOptions: { gap: 8, marginTop: 13 },
+  passOption: { minHeight: 50, borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pointsBanner: { borderRadius: 17, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  pointsValue: { color: '#FFFFFF', fontSize: 23, fontWeight: '900', marginTop: 2 },
+  pointsUnit: { color: '#C6F932', fontSize: 11 },
+  quizCard: { borderRadius: 16, padding: 13, marginTop: 15, gap: 11 },
+  quizChoices: { gap: 8 },
+  quizChoice: { flex: 1, minHeight: 43, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  quizText: { color: '#F3E8FF', fontSize: 10, fontWeight: '700' },
+  quizEarned: { color: '#C6F932', fontSize: 9, fontWeight: '800' },
+  rewardAction: { borderWidth: 1, borderRadius: 12, minHeight: 42, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+});

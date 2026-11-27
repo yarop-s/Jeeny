@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "Jeeny TerrainFit",
+    "slug": "mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "mobile",
+    "splash": {
+      "backgroundColor": "#1E0A3C",
+      "image": "./assets/images/icon.png",
+      "resizeMode": "contain"
+    },
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {},
+    "web": {
+      "favicon": "./assets/images/icon.png",
+      "output": "static"
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}
