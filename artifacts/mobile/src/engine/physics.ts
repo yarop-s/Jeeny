@@ -1,3 +1,6 @@
+import { alignTerrain, terrainMetrics, terrainRouteFields, terrainSegments, type TerrainProfile } from './terrain';
+import { metres } from './campusStreets';
+import type { StreetPoint } from './campusStreets';
 export type TerrainWeather = 'dry' | 'wet';
 export type RouteId = 'A' | 'B';
 
@@ -9,6 +12,11 @@ export interface TerrainRoute {
   gradePct: number;
   profileNote?: string;
   available?: boolean;
+  geometry?: StreetPoint[];
+  terrain?: TerrainProfile;
+  modeledBenchmark?: boolean;
+  /** Travelled prefix retained for receipts/map, excluded only from future slope gates. */
+  assessmentStartM?: number;
 }
 
 export interface ScooterProfile {
@@ -54,6 +62,7 @@ export const ROUTES: Record<RouteId, TerrainRoute> = {
     distanceKm: 1.2,
     elevationGainM: 32,
     gradePct: 8,
+    modeledBenchmark: true,
   },
   B: {
     id: 'B',
@@ -61,6 +70,7 @@ export const ROUTES: Record<RouteId, TerrainRoute> = {
     distanceKm: 1.8,
     elevationGainM: 30,
     gradePct: 5,
+    modeledBenchmark: true,
     profileNote: 'Modeled comparison profile',
   },
 };
@@ -118,10 +128,29 @@ export function calculateTripEnergyWh(
   const rollingWh =
     (Math.max(0, rollingJPerRoute) * (route.distanceKm / BASE_DISTANCE_KM)) /
     3_600;
+  const terrain = routeTerrain(route);
+  if (!terrain.known) return NaN;
   const climbWh =
-    (riderWeightKg * 9.81 * Math.max(0, route.elevationGainM)) / 3_600;
+    (riderWeightKg * 9.81 * terrain.ascentM) / 3_600;
 
   return (climbWh + rollingWh) / ENERGY_EFFICIENCY + 0.4;
+}
+
+export function routeTerrain(route: TerrainRoute) {
+  if (route.geometry) {
+    const metrics = terrainMetrics(route.geometry, route.terrain);
+    let covered = 0;
+    const remaining = terrainSegments(route.geometry, route.terrain).filter((s) => {
+      covered += s.distanceM;
+      return covered > (route.assessmentStartM ?? 0) + 0.00001;
+    });
+    return { ...metrics, maxClimbPct: Math.max(0, ...remaining.map((s) => s.gradePct ?? 0)),
+      maxDescentPct: Math.max(0, ...remaining.map((s) => -(s.gradePct ?? 0))) };
+  }
+  return {
+    known: route.modeledBenchmark === true && Number.isFinite(route.gradePct) && Number.isFinite(route.elevationGainM),
+    ascentM: Math.max(0, route.elevationGainM), maxClimbPct: Math.max(0, route.gradePct), maxDescentPct: Math.max(0, -route.gradePct),
+  };
 }
 
 export function assessScooter(
@@ -140,6 +169,7 @@ export function assessScooter(
   // Model a controlled 10 km/h uphill speed. Power and stored energy are
   // separate gates: adequate battery alone does not guarantee a climb.
   const speedMps = 10 / 3.6;
+  const terrain = routeTerrain(route);
   const rollingJ = Math.max(
     0,
     BASE_ROLLING_J_AT_75_KG +
@@ -147,7 +177,7 @@ export function assessScooter(
         (BASE_ROLLING_J_AT_95_KG - BASE_ROLLING_J_AT_75_KG),
   );
   const peakPowerW =
-    ((riderWeightKg * 9.81 * route.gradePct) / 100 + rollingJ / 1200) *
+    ((riderWeightKg * 9.81 * terrain.maxClimbPct) / 100 + rollingJ / 1200) *
     speedMps / ENERGY_EFFICIENCY;
 
   const gates: SafetyGate[] = [
@@ -158,8 +188,8 @@ export function assessScooter(
     },
     {
       name: 'Grade + wet grip',
-      passed: route.gradePct <= effectiveGradeCapPct,
-      detail: `${effectiveGradeCapPct}% ${weather} limit`,
+      passed: terrain.known && Math.max(terrain.maxClimbPct, terrain.maxDescentPct) <= effectiveGradeCapPct,
+      detail: terrain.known ? `${effectiveGradeCapPct}% ${weather} limit · climbs and descents` : 'Terrain unavailable or unreliable; eligibility cannot be verified',
     },
     {
       name: '20% battery reserve',
@@ -168,14 +198,14 @@ export function assessScooter(
     },
     {
       name: 'Peak motor power',
-      passed: scooter.specificationsVerified && scooter.motorW >= peakPowerW,
+      passed: terrain.known && scooter.specificationsVerified && scooter.motorW >= peakPowerW,
       detail: scooter.specificationsVerified
         ? `${Math.round(peakPowerW)} W required / ${scooter.motorW} W · modeled at 10 km/h`
         : 'Required motor specifications are unverified',
     },
     {
       name: 'Thermal + brakes',
-      passed: scooter.motorTempC <= 65 && scooter.brakesOk,
+      passed: terrain.known && scooter.motorTempC <= 65 && scooter.brakesOk,
       detail: `${scooter.motorTempC}°C · brakes ${scooter.brakesOk ? 'verified' : 'service needed'}`,
     },
   ];
@@ -195,6 +225,16 @@ export function assessScooter(
 }
 
 export function calculateWalkMeters(route: TerrainRoute, gradeCapPct: number) {
+  if (route.geometry) {
+    const segments = terrainSegments(route.geometry, route.terrain);
+    if (!routeTerrain(route).known) return 0;
+    let prefix = 0; let lastUnsafe = 0;
+    for (const segment of segments) {
+      prefix += segment.distanceM;
+      if (Math.abs(segment.gradePct!) > gradeCapPct) lastUnsafe = prefix;
+    }
+    return lastUnsafe;
+  }
   if (route.gradePct <= gradeCapPct) return 0;
   // Cached profiles: A contains 400 m at 8% (32 m climb), B contains
   // 600 m at 5% (30 m climb). Remaining sections are modeled as flat.
@@ -205,6 +245,23 @@ export function calculateWalkMeters(route: TerrainRoute, gradeCapPct: number) {
 
 export function walkAdjustedRoute(route: TerrainRoute, gradeCapPct: number): TerrainRoute {
   const walkingMeters = calculateWalkMeters(route, gradeCapPct);
+  if (route.geometry) {
+    if (walkingMeters <= 0) return route;
+    let remaining = walkingMeters;
+    let points: StreetPoint[] = [];
+    for (let i = 1; i < route.geometry.length; i++) {
+      const a = route.geometry[i - 1]; const b = route.geometry[i];
+      const distance = metres(a, b);
+      if (remaining < distance) {
+        const t = remaining / distance;
+        points = [{ latitude: a.latitude + (b.latitude - a.latitude) * t, longitude: a.longitude + (b.longitude - a.longitude) * t }, ...route.geometry.slice(i)];
+        break;
+      }
+      remaining -= distance;
+    }
+    const profiled = alignTerrain(points, route.geometry, route.terrain);
+    return { ...route, geometry: profiled.geometry, ...terrainRouteFields(profiled.geometry, profiled.profile), available: profiled.geometry.length > 1 };
+  }
   return {
     ...route,
     distanceKm: Math.max(0, route.distanceKm - walkingMeters / 1000),

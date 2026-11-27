@@ -7,6 +7,16 @@ const { pipeline } = require('stream/promises');
 let metroProcess = null;
 
 const projectRoot = path.resolve(__dirname, '..');
+const metroPort = Number(process.env.PORT || 8081);
+if (!Number.isInteger(metroPort) || metroPort < 1 || metroPort > 65535) {
+  throw new Error('PORT must be a valid TCP port');
+}
+const metroUrl = `http://localhost:${metroPort}`;
+const buildRoot = path.resolve(projectRoot, process.env.EXPO_STATIC_BUILD_DIR || 'static-build');
+const generatedRoot = path.resolve(projectRoot, '../../generated-artifacts');
+if (buildRoot !== path.join(projectRoot, 'static-build') && !buildRoot.startsWith(generatedRoot + path.sep)) {
+  throw new Error('EXPO_STATIC_BUILD_DIR must be a subdirectory of workspace generated-artifacts');
+}
 
 function findWorkspaceRoot(startDir) {
   let dir = startDir;
@@ -78,7 +88,7 @@ function getDeploymentDomain() {
 function prepareDirectories(timestamp) {
   console.log('Preparing build directories...');
 
-  const staticBuild = path.join(projectRoot, 'static-build');
+  const staticBuild = buildRoot;
   if (fs.existsSync(staticBuild)) {
     fs.rmSync(staticBuild, { recursive: true });
   }
@@ -116,10 +126,10 @@ function clearMetroCache() {
 
 async function checkMetroHealth() {
   try {
-    const response = await fetch('http://localhost:8081/status', {
+    const response = await fetch(`${metroUrl}/status`, {
       signal: AbortSignal.timeout(5000),
     });
-    return response.ok;
+    return response.ok && (await response.text()).trim() === 'packager-status:running';
   } catch {
     return false;
   }
@@ -150,7 +160,7 @@ async function startMetro(expoPublicDomain, expoPublicReplId) {
 
   metroProcess = spawn(
     'pnpm',
-    ['exec', 'expo', 'start', '--no-dev', '--minify', '--localhost'],
+    ['exec', 'expo', 'start', '--no-dev', '--minify', '--localhost', '--port', String(metroPort)],
     {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: false,
@@ -183,6 +193,7 @@ async function startMetro(expoPublicDomain, expoPublicReplId) {
   }
 
   console.error('Metro timeout');
+  if (metroProcess) metroProcess.kill();
   process.exit(1);
 }
 
@@ -230,7 +241,7 @@ async function downloadBundle(platform, timestamp) {
     'entry',
   );
   const bundlePath = path.relative(workspaceRoot, entryPath);
-  const url = new URL(`http://localhost:8081/${bundlePath}.bundle`);
+  const url = new URL(`${metroUrl}/${bundlePath}.bundle`);
   url.searchParams.set('platform', platform);
   url.searchParams.set('dev', 'false');
   url.searchParams.set('hot', 'false');
@@ -238,7 +249,7 @@ async function downloadBundle(platform, timestamp) {
   url.searchParams.set('minify', 'true');
 
   const output = path.join(
-    'static-build',
+    buildRoot,
     timestamp,
     '_expo',
     'static',
@@ -258,7 +269,7 @@ async function downloadManifest(platform) {
 
   try {
     console.log(`Fetching ${platform} manifest...`);
-    const response = await fetch('http://localhost:8081/manifest', {
+    const response = await fetch(`${metroUrl}/manifest`, {
       headers: { 'expo-platform': platform },
       signal: controller.signal,
     });
@@ -305,7 +316,7 @@ async function downloadBundlesAndManifests(timestamp) {
 }
 
 function extractAssets(timestamp) {
-  const staticBuild = path.join(projectRoot, 'static-build');
+  const staticBuild = buildRoot;
   const bundles = {
     ios: fs.readFileSync(
       path.join(
@@ -342,7 +353,7 @@ function extractAssets(timestamp) {
       const originalPath = match[1];
       const filename = match[3] + '.' + match[4];
 
-      const tempUrl = new URL(`http://localhost:8081${originalPath}`);
+      const tempUrl = new URL(`${metroUrl}${originalPath}`);
       const unstablePath = tempUrl.searchParams.get('unstable_path');
 
       if (!unstablePath) {
@@ -384,7 +395,7 @@ async function downloadAssets(assets, timestamp) {
   const failures = [];
 
   const downloadPromises = assets.map(async (asset) => {
-    const tempUrl = new URL(`http://localhost:8081${asset.originalPath}`);
+    const tempUrl = new URL(`${metroUrl}${asset.originalPath}`);
     const unstablePath = tempUrl.searchParams.get('unstable_path');
 
     if (!unstablePath) {
@@ -394,8 +405,7 @@ async function downloadAssets(assets, timestamp) {
     const decodedPath = decodeURIComponent(unstablePath);
 
     const outputDir = path.join(
-      projectRoot,
-      'static-build',
+      buildRoot,
       timestamp,
       '_expo',
       'static',
@@ -443,8 +453,7 @@ async function downloadAssets(assets, timestamp) {
 function updateBundleUrls(timestamp, baseUrl) {
   const updateForPlatform = (platform) => {
     const bundlePath = path.join(
-      projectRoot,
-      'static-build',
+      buildRoot,
       timestamp,
       '_expo',
       'static',
@@ -457,7 +466,7 @@ function updateBundleUrls(timestamp, baseUrl) {
     bundle = bundle.replace(
       /httpServerLocation:"(\/[^"]+)"/g,
       (_match, capturedPath) => {
-        const tempUrl = new URL(`http://localhost:8081${capturedPath}`);
+        const tempUrl = new URL(`${metroUrl}${capturedPath}`);
         const unstablePath = tempUrl.searchParams.get('unstable_path');
 
         if (!unstablePath) {
@@ -511,7 +520,7 @@ function updateManifests(manifests, timestamp, baseUrl, assetsByHash) {
     }
 
     fs.writeFileSync(
-      path.join(projectRoot, 'static-build', platform, 'manifest.json'),
+      path.join(buildRoot, platform, 'manifest.json'),
       JSON.stringify(manifest, null, 2),
     );
   };

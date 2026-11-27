@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { ArrowRight, BatteryMedium, CalendarClock, ChevronRight, Clock3, Flag, Footprints, MapPinned, Mountain, Navigation, Route as RouteIcon, TriangleAlert, Zap } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
 import { SCOOTERS, assessScooter } from '@/src/engine/physics';
@@ -47,7 +47,7 @@ function FareBlock({ model, onPurple }: { model: RideModel; onPurple: boolean })
   );
 }
 
-function PrimaryAction({ model, notify, label, onIdle }: { model: RideModel; notify: (m: string) => void; label?: string; onIdle: () => void }) {
+function PrimaryAction({ model, notify, label, onIdle, compact }: { model: RideModel; notify: (m: string) => void; label?: string; onIdle: () => void; compact?: boolean }) {
   const { t } = useCopy();
   const { startAssignedRide } = useRider();
   const { ride } = model;
@@ -59,6 +59,7 @@ function PrimaryAction({ model, notify, label, onIdle }: { model: RideModel; not
     return (
       <Button
         testID="start-assigned-ride"
+        compact={compact}
         label={t('startRide')}
         icon={<ArrowRight size={17} color="#FFFFFF" />}
         disabled={!model.canTransact || model.state.walletJod < model.fare}
@@ -70,6 +71,7 @@ function PrimaryAction({ model, notify, label, onIdle }: { model: RideModel; not
   return (
     <Button
       testID="request-scooter"
+      compact={compact}
       label={label ?? t('request')}
       icon={<ArrowRight size={17} color="#FFFFFF" />}
       disabled={!model.canTransact || !model.best || model.busy}
@@ -79,7 +81,7 @@ function PrimaryAction({ model, notify, label, onIdle }: { model: RideModel; not
   );
 }
 
-function WalkAction({ model, onPurple }: { model: RideModel; onPurple: boolean }) {
+function WalkAction({ model, onPurple, compact }: { model: RideModel; onPurple: boolean; compact?: boolean }) {
   const { t } = useCopy();
   const c = useColors();
   const { setWalkAndSave } = useRider();
@@ -92,14 +94,14 @@ function WalkAction({ model, onPurple }: { model: RideModel; onPurple: boolean }
       variant={onPurple ? 'onPurple' : 'outline'}
       accessibilityLabel={on ? t('walkUndo') : `${t('walkSave')} ${jod(totalOf(model.walkQuote))}`}
       onPress={() => setWalkAndSave(!on)}
-      style={styles.walkBtn}
+      style={[styles.walkBtn, compact && { minHeight: 44 }]}
       label={
         <View style={styles.walkInner}>
           <View style={styles.walkTop}>
             <Footprints size={14} color={onPurple ? c.white : c.purple} />
             <Text style={[styles.walkLabel, { color: onPurple ? c.white : c.slate }]} numberOfLines={1}>{on ? t('walkUndo') : t('walkSave')}</Text>
           </View>
-          {!on ? <Num style={[styles.walkFare, { color: onPurple ? c.onPurpleMuted : c.mutedForeground }]}>{`${jod(totalOf(model.walkQuote))} · ${model.walkMeters} m`}</Num> : null}
+          {!on ? <Num style={[styles.walkFare, { color: onPurple ? c.onPurpleMuted : c.mutedForeground }]}>{`${jod(totalOf(model.walkQuote))} · ${Math.round(model.walkMeters)} m`}</Num> : null}
         </View>
       }
     />
@@ -144,7 +146,7 @@ export function NoSafeCard({ model, onFree }: { model: RideModel; onFree?: () =>
   );
 }
 
-function UnitStats({ model, onPurple }: { model: RideModel; onPurple: boolean }) {
+function UnitStats({ model, onPurple, compact = false }: { model: RideModel; onPurple: boolean; compact?: boolean }) {
   const c = useColors();
   const { t } = useCopy();
   const fg = onPurple ? c.white : c.purple;
@@ -155,10 +157,10 @@ function UnitStats({ model, onPurple }: { model: RideModel; onPurple: boolean })
         <BatteryMedium size={15} color={fg} />
         <Num testID="arrival-battery" style={[styles.chipVal, { color: fg }]}>{`${Math.round(model.best?.arrivalPercent ?? 0)}%`}</Num>
       </View>
-      <View style={[styles.chip, { backgroundColor: bg }]}>
+      {!compact ? <View style={[styles.chip, { backgroundColor: bg }]}>
         <Clock3 size={14} color={fg} />
         <Text numberOfLines={1} style={[styles.chipVal, { color: fg }]}>{t('arrivesIn')}</Text>
-      </View>
+      </View> : null}
     </View>
   );
 }
@@ -206,6 +208,7 @@ export function InstantCard({ model, openPassport, onRequest, onFree }: IdleProp
 
 export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: IdleProps & { reducedMotion?: boolean }) {
   const c = useColors();
+  const compact = useWindowDimensions().height < 780;
   const { t, ar, align } = useCopy();
   const { setRoute, reserveRoute } = useRider();
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
@@ -235,7 +238,7 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
   }
 
   return (
-    <View {...dirProps(ar)} style={[styles.card, { backgroundColor: c.purple, borderColor: c.purple }]} testID="route-card">
+    <View {...dirProps(ar)} style={[styles.card, compact && styles.compactCard, { backgroundColor: c.purple, borderColor: c.purple }]} testID="route-card">
       <View style={styles.optRow} accessibilityRole="radiogroup">
         {connected.map((o) => {
           const active = o.id === model.state.routeId;
@@ -248,7 +251,7 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
               testID={`route-${o.id.toLowerCase()}`}
               disabled={blocked}
               onPress={() => { tapFeedback(); setRoute(o.id as RouteId); }}
-              style={[styles.opt, { backgroundColor: active ? c.white : 'rgba(255,255,255,0.12)', borderColor: active ? c.white : 'rgba(255,255,255,0.28)', opacity: !o.safe ? 0.6 : 1 }]}
+                style={[styles.opt, compact && { paddingVertical: 5 }, { backgroundColor: active ? c.white : 'rgba(255,255,255,0.12)', borderColor: active ? c.white : 'rgba(255,255,255,0.28)', opacity: !o.safe ? 0.6 : 1 }]}
             >
               <View style={styles.optHead}>
                 <Num style={[styles.optName, { color: active ? c.purple : c.white }]}>{`Route ${o.id}`}</Num>
@@ -261,15 +264,17 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
                 {!o.safe ? <Badge on={active} danger label={t('notSafe')} /> : null}
                 {o.safe && connected.length > 1 && o.faster && !o.equalTime ? <Badge on={active} label={t('faster')} testID={`badge-faster-${o.id}`} /> : null}
                 {o.safe && connected.length > 1 && o.cheaper && !o.equalFare ? <Badge on={active} label={t('cheaper')} testID={`badge-cheaper-${o.id}`} /> : null}
-                {o.safe && connected.length > 1 && o.equalTime ? <Badge on={active} muted label={t('sameTime')} /> : null}
-                {o.safe && connected.length > 1 && o.equalFare ? <Badge on={active} muted label={t('sameFare')} /> : null}
+                {o.safe && connected.length > 1 && compact && o.equalTime && o.equalFare ? <Badge on={active} muted compact label={`${t('sameTime')} · ${t('sameFare')}`} /> : <>
+                  {o.safe && connected.length > 1 && o.equalTime ? <Badge on={active} muted label={t('sameTime')} /> : null}
+                  {o.safe && connected.length > 1 && o.equalFare ? <Badge on={active} muted label={t('sameFare')} /> : null}
+                </>}
               </View>
             </Pressable>
           );
         })}
       </View>
       <Text numberOfLines={1} style={[styles.simLabel, { color: c.onPurpleMuted, textAlign: align }]}>
-        {t('simRoute')}{connected.length < 2 && options.length ? ` · ${t('altUnavailable')}` : ''}
+        {model.ride.recovered && model.ride.status === 'assigned' ? t('detourReady') : t('simRoute')}{connected.length < 2 && options.length ? ` · ${t('altUnavailable')}` : ''}
       </Text>
       <View style={styles.rowBetween}>
         <Segmented
@@ -279,7 +284,7 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
           disabled={model.busy}
           testPrefix="when"
         />
-        {model.best && selectedSafe ? <UnitStats model={model} onPurple /> : null}
+        {model.best && selectedSafe ? <UnitStats model={model} onPurple compact={compact} /> : null}
       </View>
       {(!model.best || !selectedSafe) && !model.calculatingRoute && !model.busy ? <Text testID="no-safe-scooter" style={[styles.sub, { color: c.white, textAlign: align }]} numberOfLines={2}>{`${t('noRide')} ${t('noRideCopy')}`}</Text> : null}
       {model.ride.status === 'rejected' ? <Text style={[styles.sub, { color: c.white, textAlign: align }]} numberOfLines={2}>{t('rejected')}</Text> : null}
@@ -291,9 +296,9 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
         {when === 'schedule' && !model.busy && !sx(model.state).freeRide ? (
           <Button testID="reserve-route" label={t('chooseTime')} icon={<CalendarClock size={16} color="#FFFFFF" />} disabled={!model.canTransact || !model.best || !selectedSafe} onPress={() => setPicker(true)} style={styles.flex} />
         ) : (
-          <PrimaryAction model={model} notify={notify} onIdle={() => model.best && selectedSafe && onRequest(model.best.scooter.id)} />
+          <PrimaryAction model={model} notify={notify} compact={compact} onIdle={() => model.best && selectedSafe && onRequest(model.best.scooter.id)} />
         )}
-        <WalkAction model={model} onPurple />
+        <WalkAction model={model} onPurple compact={compact} />
       </View>
       <ScheduleModal
         visible={picker}
@@ -313,11 +318,11 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
   );
 }
 
-function Badge({ label, on, muted, danger, testID }: { label: string; on: boolean; muted?: boolean; danger?: boolean; testID?: string }) {
+function Badge({ label, on, muted, danger, testID, compact }: { label: string; on: boolean; muted?: boolean; danger?: boolean; testID?: string; compact?: boolean }) {
   const c = useColors();
   const bg = danger ? c.danger : muted ? (on ? c.secondary : 'rgba(255,255,255,0.16)') : c.magenta;
   const fg = muted ? (on ? c.slateSoft : c.white) : c.white;
-  return <Text testID={testID} numberOfLines={1} style={[styles.badge, { backgroundColor: bg, color: fg }]}>{label}</Text>;
+  return <Text testID={testID} numberOfLines={1} style={[styles.badge, compact && { fontSize: 10, paddingHorizontal: 3 }, { backgroundColor: bg, color: fg }]}>{label}</Text>;
 }
 
 function Segmented({ options, value, onChange, disabled, testPrefix }: { options: { key: string; label: string }[]; value: string; onChange: (k: string) => void; disabled?: boolean; testPrefix: string }) {
@@ -336,7 +341,7 @@ function Segmented({ options, value, onChange, disabled, testPrefix }: { options
             onPress={() => { tapFeedback(); onChange(o.key); }}
             style={[styles.segmentBtn, active && { backgroundColor: c.white }, disabled && !active && { opacity: 0.5 }]}
           >
-            <Text style={[styles.segmentText, { color: active ? c.purple : c.white }]}>{o.label}</Text>
+            <Text style={[styles.segmentText, { color: active ? c.purple : c.white }]} numberOfLines={1}>{o.label}</Text>
           </Pressable>
         );
       })}
@@ -361,9 +366,11 @@ export function ActiveRideCard({ model, notify, onChangeDrop, onEndFree, onFeedb
   const scooter = SCOOTERS.find((s) => s.id === ride.scooterId);
   const recoveryAvailable = Boolean(
     !free && ride.routeId === 'A' && !ride.recovered && scooter &&
+    !state.brokenScooterIds.includes(scooter.id) &&
+    !state.bookings.some((b) => b.status === 'booked' && b.reservedScooterId === scooter.id) &&
     assessScooter(scooter, plannedRoute(state, 'B', ride.walkAndSave, ride.reverseDirection), state.riderWeightKg, state.weather).eligible,
   );
-  const finished = ride.progress >= 1;
+  const finished = ride.progress >= 1 && (!free || ride.freeRideSettled === true);
   const fareNow = free ? totalOf(model.quote) : (r.paidJod ?? ride.fareJod);
 
   return (
@@ -381,6 +388,7 @@ export function ActiveRideCard({ model, notify, onChangeDrop, onEndFree, onFeedb
       <View style={[styles.track, { backgroundColor: 'rgba(255,255,255,0.2)' }]} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(ride.progress * 100) }}>
         <View style={[styles.trackFill, { backgroundColor: c.white, width: `${Math.max(2, ride.progress * 100)}%` }]} />
       </View>
+      {ride.recovered ? <Text testID="recovered-route-note" style={[styles.sub, { color: c.white }]}>{t('detourPaid')}</Text> : null}
       <View style={[styles.liveRow, { backgroundColor: 'rgba(255,255,255,0.1)' }]}>
         <Live label={t('travelled')} value={free ? `${travelled.toFixed(2)} km` : `${travelled.toFixed(2)} / ${totalKm.toFixed(2)} km`} testID="active-distance" />
         <Live label={t('elapsed')} value={fmtTime(elapsed)} testID="active-elapsed" />
@@ -418,7 +426,7 @@ export function ActiveRideCard({ model, notify, onChangeDrop, onEndFree, onFeedb
             ) : (
               <Button compact variant="onPurple" testID="change-dropoff" label={t('changeDrop')} icon={<MapPinned size={15} color="#FFFFFF" />} onPress={onChangeDrop} style={styles.flex} />
             )}
-            <IconAction testID="advance-ride" label={t('continueRide')} onPress={advanceRide}>
+            <IconAction testID="advance-ride" label={t('continueRide')} disabled={ride.progress >= 1} onPress={advanceRide}>
               <ArrowRight size={18} color={c.white} style={ar ? { transform: [{ scaleX: -1 }] } : undefined} />
             </IconAction>
           </View>
@@ -457,6 +465,7 @@ function IconAction({ children, label, onPress, disabled, testID }: { children: 
 const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   card: { borderRadius: 24, borderWidth: 1, padding: 12, gap: 9 },
+  compactCard: { padding: 8, gap: 4 },
   bookingWrap: { gap: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
@@ -479,7 +488,7 @@ const styles = StyleSheet.create({
   freeLink: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, borderRadius: 12, paddingHorizontal: 10 },
   freeText: { fontSize: 13, fontWeight: '700' },
   segment: { flexDirection: 'row', borderRadius: 12, padding: 3, minWidth: 150, flexGrow: 1, maxWidth: 210 },
-  segmentBtn: { flex: 1, minHeight: 40, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
+  segmentBtn: { flex: 1, minHeight: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   segmentText: { fontSize: 13, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   track: { height: 7, borderRadius: 4, overflow: 'hidden' },
   trackFill: { height: 7, borderRadius: 4 },

@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { assessScooter, ROUTES, SCOOTERS, walkAdjustedRoute } from '@/src/engine/physics';
+import { assessScooter, ROUTES, SCOOTERS } from '@/src/engine/physics';
 import type { RiderState } from '@/src/state/RiderContext';
 import type { CompletedTrip } from '@/src/state/RiderContext';
 import type { RouteId, TerrainWeather } from '@/src/engine/physics';
-import { snapshotRoute, type JourneySnapshot } from '@/src/engine/journey';
+import { snapshotRoute, journeyRoute, walkingJourney, type JourneySnapshot } from '@/src/engine/journey';
 import type { FareQuote } from '@/src/engine/pricing';
 
 const STATE_KEY = 'jeeny-terrainfit-state-v1';
@@ -111,13 +111,10 @@ export const mockTerrainFitService = {
     }
     const route = request.journey
       ? snapshotRoute(request.journey, request.routeId)
-      : ROUTES[request.routeId];
-    const reversedRoute = request.reverseDirection
-      ? { ...route, elevationGainM: 0 }
-      : route;
+      : journeyRoute(request.routeId, request.reverseDirection ? 'SHAFA' : 'ASU', request.reverseDirection ? 'ASU' : 'SHAFA');
     const adjustedRoute = request.walkAndSave && !request.journey
-      ? walkAdjustedRoute(reversedRoute, request.weather === 'wet' ? 5 : 6)
-      : reversedRoute;
+      ? walkingJourney(route, request.weather === 'wet' ? 5 : 6)
+      : route;
     const assessment = assessScooter(
       scooter,
       adjustedRoute,

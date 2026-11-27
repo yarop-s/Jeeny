@@ -232,6 +232,98 @@ async function finish(harness, feedback) {
   const pricing = load('src/engine/pricing.ts');
   const streets = load('src/engine/campusStreets.ts');
   const routeA = journey.journeyRoute('A', 'ASU', 'SHAFA');
+  const terrain = load('src/engine/terrain.ts');
+  const routeB = journey.journeyRoute('B', 'ASU', 'SHAFA');
+  check('terrain threshold boundaries are signed and exact', () => {
+    for (const [grade, band] of [[-8, 'downhill'], [-.001, 'downhill'], [0, 'gentle'], [3.49999, 'gentle'], [3.5, 'moderate'], [7.9999, 'moderate'], [8, 'steep'], [12, 'steep'], [null, 'unavailable'], [NaN, 'unavailable'], [Infinity, 'unavailable']]) {
+      assert.equal(terrain.terrainBand(grade), band);
+    }
+  });
+  check('offline demo terrain retains exact climbs, flats and actual street lengths', () => {
+    for (const [route, length, grade, ascent] of [[routeA, 400, 8, 32], [routeB, 600, 5, 30]]) {
+      const segments = terrain.terrainSegments(route.geometry, route.terrain);
+      assert.equal(terrain.terrainMetrics(route.geometry, route.terrain).ascentM, ascent);
+      assert.ok(Math.abs(segments.filter((s) => s.gradePct === grade).reduce((n, s) => n + s.distanceM, 0) - length) < .001);
+      assert.ok(segments.some((s) => s.gradePct === 0));
+      assert.ok(segments.every((s) => [0, grade].includes(s.gradePct)));
+      assert.ok(segments.every((s) => s.source === 'modeled-demo'));
+      assert.ok(Math.abs(streets.geometryMetres(route.geometry) - route.distanceKm * 1000) < .001);
+    }
+  });
+  check('direction reversal reverses signed samples and preserves the same connected geometry', () => {
+    for (const id of ['A', 'B']) {
+      const forward = journey.journeyRoute(id, 'ASU', 'SHAFA');
+      const reverse = journey.journeyRoute(id, 'SHAFA', 'ASU');
+      assert.deepEqual(Array.from(reverse.geometry), Array.from(forward.geometry).reverse());
+      assert.deepEqual(Array.from(reverse.terrain.samples), Array.from(forward.terrain.samples).reverse());
+      const segments = terrain.terrainSegments(reverse.geometry, reverse.terrain);
+      assert.ok(segments.some((s) => s.gradePct < 0 && s.color === '#0EA5E9'));
+      assert.equal(physics.assessScooter(physics.SCOOTERS[1], reverse, 75, 'wet').eligible, id === 'B');
+      assert.equal(physics.assessScooter({ ...physics.SCOOTERS[1], brakesOk: false }, reverse, 75, 'dry').eligible, false);
+    }
+  });
+  const fixtureGeometry = [0, .001, .002, .003].map((longitude) => ({ latitude: 32, longitude: 35 + longitude }));
+  const fixtureSamples = [{ elevationM: 0, source: 'cached-elevation', validity: 'valid' }];
+  for (let i = 1; i < fixtureGeometry.length; i++) {
+    fixtureSamples.push({ elevationM: fixtureSamples[i - 1].elevationM + streets.metres(fixtureGeometry[i - 1], fixtureGeometry[i]) * [0, 2, 3.5, 8][i] / 100,
+      source: 'cached-elevation', validity: 'valid' });
+  }
+  const fixtureProfile = { version: 1, geometryKey: terrain.geometryKey(fixtureGeometry), samples: fixtureSamples };
+  check('synthetic uphill data spans green amber red without changing benchmark terrain', () => {
+    assert.deepEqual(Array.from(terrain.terrainSegments(fixtureGeometry, fixtureProfile), (s) => s.color), ['#10B981', '#F59E0B', '#EF4444']);
+    const reversed = terrain.reverseTerrain(fixtureGeometry, fixtureProfile);
+    const roundtrip = terrain.reverseTerrain(reversed.geometry, reversed.profile);
+    assert.deepEqual(Array.from(roundtrip.profile.samples), fixtureSamples);
+  });
+  check('missing nonfinite invalid unreliable and stale elevation stays gray and fails closed', () => {
+    const variants = [undefined, { ...fixtureProfile, geometryKey: 'stale' }, { ...fixtureProfile, samples: [] }];
+    for (const patch of [{ elevationM: null }, { elevationM: NaN }, { elevationM: Infinity }, { validity: 'invalid' }, { validity: 'unreliable' }, { source: 'unavailable' }]) {
+      variants.push({ ...fixtureProfile, samples: fixtureSamples.map((s) => ({ ...s, ...patch })) });
+    }
+    for (const profile of variants) {
+      const route = { ...physics.ROUTES.A, geometry: fixtureGeometry, terrain: profile };
+      assert.ok(terrain.terrainSegments(fixtureGeometry, profile).every((s) => s.color === '#6B7280'));
+      const assessment = physics.assessScooter(physics.SCOOTERS[1], route, 75, 'dry');
+      assert.equal(assessment.eligible, false);
+      assert.equal(assessment.gates[1].passed, false);
+      assert.ok(Number.isNaN(assessment.tripEnergyWh));
+    }
+  });
+  check('zero-distance edges are ignored and cached grades are reused without resampling', () => {
+    const geometry = [fixtureGeometry[0], fixtureGeometry[0], ...fixtureGeometry.slice(1)];
+    const profile = { ...fixtureProfile, geometryKey: terrain.geometryKey(geometry), samples: [fixtureSamples[0], ...fixtureSamples] };
+    assert.equal(terrain.terrainSegments(geometry, profile).length, 3);
+    assert.equal(terrain.terrainSegments(geometry, profile), terrain.terrainSegments(geometry, profile));
+  });
+  check('walking and clipped geometry carry only their own aligned elevations', () => {
+    const walking = journey.walkingJourney(routeA, 6);
+    assert.ok(Math.abs(streets.geometryMetres(walking.walkingGeometry) - 400) < .001);
+    assert.equal(walking.elevationGainM, 0);
+    assert.equal(walking.gradePct, 0);
+    assert.equal(terrain.terrainMetrics(walking.geometry, walking.terrain).known, true);
+    const physicsWalk = physics.walkAdjustedRoute(routeA, 6);
+    assert.equal(terrain.profileAligned(physicsWalk.geometry, physicsWalk.terrain), true);
+    assert.equal(physics.routeTerrain(physicsWalk).ascentM, 0);
+    const prefix = journey.geometryPrefix(routeA.geometry, .1);
+    const clipped = terrain.alignTerrain(prefix, routeA.geometry, routeA.terrain);
+    assert.ok(Math.abs(terrain.terrainMetrics(clipped.geometry, clipped.profile).ascentM - routeA.distanceKm * 1000 * .1 * .08) < .001);
+    assert.equal(terrain.profileAligned(prefix, routeA.terrain), false);
+    const stale = journey.snapshotRoute({ originId: 'ASU', destinationId: 'SHAFA', distanceScenario: 'route', distanceKm: routeA.distanceKm,
+      route: { ...routeA, geometry: prefix } }, 'A');
+    assert.equal(terrain.terrainMetrics(stale.geometry, stale.terrain).known, false);
+  });
+  check('recovery owns its colors, safety profile and connected travelled prefix', () => {
+    const recovered = journey.recoveryJourney(routeA, routeB, .1);
+    assert.equal(terrain.profileAligned(recovered.geometry, recovered.terrain), true);
+    const segments = terrain.terrainSegments(recovered.geometry, recovered.terrain);
+    assert.ok(segments.some((s) => s.color === '#F59E0B'));
+    assert.ok(segments.some((s) => s.color === '#10B981'));
+    const before = journey.geometryPrefix(routeA.geometry, .1).at(-1);
+    const after = journey.geometryPrefix(recovered.geometry, routeA.distanceKm * .1 / recovered.distanceKm).at(-1);
+    assert.ok(streets.metres(before, after) < .01);
+    assert.equal(physics.assessScooter(physics.SCOOTERS[1], recovered, 75, 'wet').eligible, true);
+    assert.equal(physics.assessScooter({ ...physics.SCOOTERS[1], specificationsVerified: false }, recovered, 75, 'dry').eligible, false);
+  });
   const baseFare = pricing.calculateFare(routeA.distanceKm).fareJod;
   const afterStart = pricing.roundJod(3.25 - baseFare);
   const afterCredit = afterStart; // No rider-authorized review credit.
@@ -253,8 +345,9 @@ async function finish(harness, feedback) {
     assert.notEqual(route.distanceKm, routeA.distanceKm);
     assert.notDeepEqual(route.geometry, routeA.geometry);
     assert.equal(rider.quotedFare(h.value.state), pricing.calculateFare(route.distanceKm).fareJod);
-    assert.equal(route.elevationGainM, 0);
-    assert.equal(journey.journeyRoute('A', 'ENGINEERING', 'ASU').elevationGainM, 8);
+    assert.equal(physics.routeTerrain(route).known, false);
+    assert.equal(physics.assessScooter(physics.SCOOTERS[1], route, 75, 'dry').eligible, false);
+    assert.equal(physics.routeTerrain(journey.journeyRoute('A', 'ENGINEERING', 'ASU')).known, false);
   });
   await h.act('setDestination', 'SHAFA');
   check('disconnected or out-of-coverage points never produce a straight-line road route', () => {
@@ -518,6 +611,33 @@ async function finish(harness, feedback) {
   h.destroy();
 
   h = await fresh();
+  await assigned(h);
+  await h.act('startAssignedRide');
+  await h.tick(1000);
+  const priorWetPoint = journey.geometryPrefix(rider.plannedRoute(h.value.state).geometry, h.value.state.ride.progress).at(-1);
+  await h.act('setWeather', 'wet');
+  await h.tick(1000);
+  check('active wet-weather recovery retains position fare and authoritative safety gates', () => {
+    assert.equal(h.value.state.ride.recovered, true);
+    const route = rider.plannedRoute(h.value.state);
+    assert.equal(physics.assessScooter(physics.SCOOTERS[1], route, 75, 'wet').eligible, true);
+    assert.equal(h.value.state.ride.fareJod, baseFare);
+    assert.equal(h.value.state.walletJod, afterStart);
+    const point = journey.geometryPrefix(route.geometry, h.value.state.ride.progress).at(-1);
+    assert.ok(streets.metres(priorWetPoint, point) <= 21);
+  });
+  const beforeWeightEnergy = h.value.state.ride.tripEnergyWh;
+  await h.act('setRiderWeight', 80);
+  await h.tick(1000);
+  check('active conditions refresh energy and battery inputs without changing terrain or paid fare', () => {
+    const route = rider.plannedRoute(h.value.state);
+    assert.ok(h.value.state.ride.tripEnergyWh > beforeWeightEnergy);
+    assert.equal(h.value.state.ride.tripEnergyWh, physics.calculateTripEnergyWh(80, route));
+    assert.equal(h.value.state.ride.fareJod, baseFare);
+  });
+  h.destroy();
+
+  h = await fresh();
   await h.act('requestRide', 'B');
   await h.act('setWeather', 'wet');
   await h.tick(1300);
@@ -730,7 +850,10 @@ async function finish(harness, feedback) {
     assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - flexibleQuote.fareJod));
   });
   const beforeDropChange = h.value.state.walletJod;
-  const dropPreview = rider.previewDropOff(h.value.state, journey.campusPlace('ENGINEERING'));
+  check('an unmodeled drop-off cannot silently pass terrain-dependent safety checks', () => {
+    assert.equal(rider.previewDropOff(h.value.state, journey.campusPlace('ENGINEERING')), null);
+  });
+  const dropPreview = rider.previewDropOff(h.value.state, journey.campusPlace('SHAFA'));
   assert.ok(dropPreview);
   await h.act('changeDropOff', dropPreview.point, dropPreview.quote.fareJod + .01);
   check('an unconfirmed or stale active drop-off quote changes neither destination nor wallet', () => {
@@ -820,7 +943,7 @@ async function finish(harness, feedback) {
   await h.act('startAssignedRide');
   await h.tick(1000);
   await h.act('setSimulationPaused', true);
-  const chosenStop = rider.previewDropOff(h.value.state, journey.campusPlace('ENGINEERING'));
+  const chosenStop = rider.previewDropOff(h.value.state, journey.campusPlace('SHAFA'));
   assert.ok(chosenStop);
   const pointBefore = journey.geometryPrefix(rider.plannedRoute(h.value.state).geometry, h.value.state.ride.progress).at(-1);
   await h.act('changeDropOff', chosenStop.point, chosenStop.quote.fareJod);
@@ -867,6 +990,7 @@ async function finish(harness, feedback) {
     assert.equal(h.value.state.walletJod, 3.10);
     assert.equal(h.value.state.trips[0].distanceKm, 0);
     assert.equal(h.value.state.trips[0].fareJod, .15);
+    assert.ok(Math.abs(h.value.state.trips[0].arrivalPercent - physics.SCOOTERS.find((s) => s.id === 'B').stateOfCharge * 100) < 1e-10);
     assert.equal(h.value.state.scooterPositions.B.placeId, 'ASU');
   });
   check('approved station endpoints retain their names and custom endpoints without coordinates are unavailable', () => {
@@ -874,6 +998,82 @@ async function finish(harness, feedback) {
     assert.equal(journey.journeyRoute('A', 'CUSTOM', 'SHAFA').available, false);
   });
   h.destroy();
+  for (const completion of ['timer', 'continue']) {
+    let circuit = await fresh();
+    await circuit.act('setFreeRide', true);
+    await circuit.act('requestRide', 'B', rider.fareQuote(circuit.value.state).fareJod);
+    await circuit.tick(1300);
+    await circuit.act('startAssignedRide');
+    const fullRoute = rider.plannedRoute(circuit.value.state);
+    const actualEndpoint = fullRoute.geometry.at(-1);
+    assert.ok(streets.metres(actualEndpoint, journey.campusPlace('ASU')) < .01);
+    if (completion === 'timer') {
+      await circuit.tick((Math.ceil(fullRoute.distanceKm / (18 / 3600 * 4)) + 1) * 1000);
+    } else {
+      await circuit.act('advanceRide');
+      await circuit.act('advanceRide');
+      await circuit.act('advanceRide');
+    }
+    await circuit.act('finishRide', 'smooth');
+    check(`${completion} circuit completion cannot bypass confirmed free-ride settlement`, () => {
+      assert.equal(circuit.value.state.ride.progress, 1);
+      assert.equal(circuit.value.state.ride.status, 'active');
+      assert.equal(circuit.value.state.ride.freeRideSettled, undefined);
+      assert.equal(circuit.value.state.trips.length, 0);
+      assert.equal(circuit.value.state.walletJod, 3.10);
+      assert.equal(circuit.value.state.scooterPositions.B, undefined);
+    });
+    const pendingSettlement = circuit.saved;
+    circuit.destroy();
+    circuit = await fresh(pendingSettlement);
+    await circuit.act('finishRide', 'broken');
+    check(`${completion} completed circuit remains unsettled across reload and blocks all feedback`, () => {
+      assert.equal(circuit.value.state.ride.status, 'active');
+      assert.equal(circuit.value.state.trips.length, 0);
+      assert.equal(circuit.value.state.incidents.length, 0);
+      assert.equal(circuit.value.state.walletJod, 3.10);
+      assert.equal(circuit.value.storageError, null);
+    });
+    const settledQuote = rider.freeRideQuote(circuit.value.state);
+    assert.ok(settledQuote.fareJod > .15);
+    await circuit.act('finishFreeRide', NaN);
+    await circuit.act('finishFreeRide', settledQuote.fareJod + .01);
+    assert.equal(circuit.value.state.walletJod, 3.10);
+    circuit.failSave = true;
+    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    check(`${completion} failed settlement save cannot expose feedback or lose the pending charge`, () => {
+      assert.equal(circuit.value.state.ride.freeRideSettled, undefined);
+      assert.equal(circuit.value.state.walletJod, 3.10);
+    });
+    circuit.failSave = false;
+    await circuit.act('retryStorage');
+    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    const afterSettlement = circuit.saved;
+    circuit.destroy();
+    circuit = await fresh(afterSettlement);
+    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    check(`${completion} settlement freezes actual circuit endpoint and collects usage exactly once`, () => {
+      assert.equal(circuit.value.state.ride.freeRideSettled, true);
+      assert.equal(circuit.value.state.walletJod, pricing.roundJod(3.25 - settledQuote.fareJod));
+      assert.equal(circuit.value.state.ride.paidJod, settledQuote.fareJod);
+      assert.equal(circuit.value.state.ride.fareJod, settledQuote.fareJod);
+      assert.ok(streets.metres(circuit.value.state.ride.journey.destinationPoint, actualEndpoint) < .01);
+      assert.ok(Math.abs(circuit.value.state.ride.journey.distanceKm - fullRoute.distanceKm) < .000001);
+    });
+    await circuit.act('finishRide', 'smooth');
+    await circuit.act('finishRide', 'smooth');
+    check(`${completion} receipt and saved scooter coordinates match the paid completed circuit`, () => {
+      assert.equal(circuit.value.state.trips.length, 1);
+      const receipt = circuit.value.state.trips[0];
+      assert.equal(receipt.fareJod, settledQuote.fareJod);
+      assert.ok(Math.abs(receipt.distanceKm - fullRoute.distanceKm) < .000001);
+      assert.ok(streets.metres(receipt.journey.destinationPoint, actualEndpoint) < .01);
+      assert.ok(streets.metres(circuit.value.state.scooterPositions.B, actualEndpoint) < .01);
+      assert.ok(streets.metres(circuit.value.state.scooterPositions.B, journey.campusPlace('SHAFA')) > 100);
+      assert.equal(circuit.value.state.walletJod, pricing.roundJod(3.25 - settledQuote.fareJod));
+    });
+    circuit.destroy();
+  }
   console.log(`\n${checks} rider-flow checks passed.`);
 })().catch((error) => {
   console.error(error);

@@ -25,7 +25,8 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 ## Where things live
 
 - `artifacts/mobile/app/index.tsx` and `components/rider/` — light-mode rider screens and native modal sheets
-- `artifacts/mobile/src/engine/physics.ts` — cached route profiles and all five safety gates
+- `artifacts/mobile/src/engine/physics.ts` — slide-reference energy equations and all five safety gates
+- `artifacts/mobile/src/engine/terrain.ts` — geometry-bound elevation samples, signed grades, provenance, and map/safety terrain metrics
 - `artifacts/mobile/src/state/RiderContext.tsx` — AsyncStorage-backed rider state, fare calculation, bookings, rewards, and ride lifecycle
 - `artifacts/mobile/components/CampusMap.tsx` — interactive geographic map with OpenStreetMap raster tiles and bundled reference streets as an offline fallback
 - `artifacts/mobile/constants/colors.ts` — Jeeny palette
@@ -38,6 +39,9 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 - Rider distance is read-only and measured from the cached street polyline. Unconnected routes are unavailable, never replaced by straight lines. Five station locations are demo data, snapped to the cached network, not official Jeeny inventory.
 - Store the complete measured route with each new quote and trip. Pre-confirmation recovery requotes the actual detour before Start; post-charge safety detours retain the confirmed fare and say so explicitly.
 - The route profile models Route A's climb as 400 m at 8%, and Route B's as 600 m at 5%; the rest is flat. Walk & Save bypasses the entire modeled steep segment.
+- Only covered ASU demo edges inherit those modeled elevations. Other cached streets have geometry, not measured elevation: show unknown terrain in gray and fail terrain-dependent eligibility closed. No elevation provider/key is required.
+- Direction swaps reverse elevation samples, not just ascent totals. Future slope gates include descents and wet grip. Recovery keeps the travelled geometry/profile, joins its own connected alternate profile, and preserves the already-confirmed fare.
+- Build scripts respect the managed `PORT`. For a workspace shell build, supply `PORT` and `BASE_PATH`; `EXPO_STATIC_BUILD_DIR=../../generated-artifacts/terrainfit-static` keeps native verification output outside source.
 - Peak power uses a controlled 10 km/h climbing speed and the same rolling resistance model as trip energy; this is a modeled assumption, not a certified motor curve.
 
 ## Product

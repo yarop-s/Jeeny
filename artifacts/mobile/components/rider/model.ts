@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { SCOOTERS, assessScooter, calculateWalkMeters, ROUTES } from '@/src/engine/physics';
 import { bookingCandidates, fareQuote, freeRideQuote, hasActivePass, plannedRoute, useRider } from '@/src/state/RiderContext';
 import { endpoint, freeJourney, geometryPrefix } from '@/src/engine/journey';
+import { geometryKey } from '@/src/engine/terrain';
 import type { FareQuote } from '@/src/engine/pricing';
 import type { ResolvedJourney } from '@/src/engine/journey';
 
@@ -9,7 +10,11 @@ import type { ResolvedJourney } from '@/src/engine/journey';
 export function useRideModel() {
   const { state, hydrated, storageError } = useRider();
   const ride = state.ride;
-  const routeKey = `${state.originId}:${state.destinationId}:${JSON.stringify(state.originPoint)}:${JSON.stringify(state.destinationPoint)}:${state.freeRide}:${state.routeId}:${state.walkAndSave}:${state.weather}:${ride.journey?.distanceKm ?? ''}:${ride.journey?.route?.id ?? ''}:${ride.request?.id ?? ''}:${ride.recovered}`;
+  const frozenRouteKey = useMemo(() => {
+    const route = ride.journey?.route;
+    return route ? `${geometryKey(route.geometry)}:${JSON.stringify(route.terrain)}` : '';
+  }, [ride.journey?.route]);
+  const routeKey = `${state.originId}:${state.destinationId}:${JSON.stringify(state.originPoint)}:${JSON.stringify(state.destinationPoint)}:${state.freeRide}:${state.routeId}:${state.walkAndSave}:${state.weather}:${frozenRouteKey}:${ride.request?.id ?? ''}:${ride.recovered}`;
   const [resolved, setResolved] = useState<{ key: string; route: ResolvedJourney } | null>(null);
   useEffect(() => {
     const timer = setTimeout(() => setResolved({ key: routeKey, route: plannedRoute(state) }), 20);

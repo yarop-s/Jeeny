@@ -21,15 +21,3 @@ Scheduled times express the rider's intended plan, not guaranteed fleet dispatch
 
 **How to apply:** Preserve prepaid terms and eligibility rechecks, but do not present a local future-dated record as an operational fleet reservation. Adding real timed dispatch requires explicit new scope.
 
-The rider product is exclusively for scooter rides. Do not reintroduce car fares, savings comparisons, backup offers, or Jeeny Car connections.
-
-**Why:** The user explicitly replaced the earlier car-comparison demonstration with a scooter-only product scope.
-
-**How to apply:** Keep historical stored records intact, but do not generate new car comparisons or expose car features in rider screens.
-
-Riders submit reports and read statuses; they never approve reports, verify telemetry, resolve incidents, award themselves report credit, or release grounded scooters.
-
-**Why:** Earlier demo operator outcomes could look like rider powers. The user explicitly reserves these actions for authorized FleetOS staff.
-
-**How to apply:** Do not restore automatic mock report approval or rider maintenance actions. A locally queued report is not evidence of staff delivery or authorized review.
-

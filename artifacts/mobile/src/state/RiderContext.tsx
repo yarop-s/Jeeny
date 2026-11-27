@@ -8,14 +8,15 @@ import React, {
   useState,
 } from 'react';
 import {
-  ROUTES, SCOOTERS, assessScooter, walkAdjustedRoute,
+  ROUTES, SCOOTERS, assessScooter,
 } from '@/src/engine/physics';
 import type { RouteId, TerrainWeather } from '@/src/engine/physics';
 import {
-  campusPlace, isDownhill, isPlaceId, journeyRoute, walkingJourney, snapshotRoute, endpoint, supportedPoint, freeJourney, geometryPrefix, placeIdAt,
+  campusPlace, isDownhill, isPlaceId, journeyRoute, walkingJourney, snapshotRoute, endpoint, supportedPoint, freeJourney, geometryPrefix, recoveryJourney, placeIdAt,
   type DistanceScenario, type JourneySnapshot, type PlaceId, type ScooterPosition, type ResolvedJourney, type MapCoordinate,
 } from '@/src/engine/journey';
 import { campusStreetPath, geometryMetres, metres } from '@/src/engine/campusStreets';
+import { alignTerrain, joinTerrain, terrainRouteFields } from '@/src/engine/terrain';
 import { locationFees } from '@/src/engine/locationFees';
 import { calculateFare, roundJod, type FareQuote } from '@/src/engine/pricing';
 import { isFutureSchedule, localTimeZone } from '@/src/engine/scheduling';
@@ -89,6 +90,8 @@ export interface CompletedTrip {
 
 interface RideProgress {
   freeRide?: boolean;
+  /** Only a persisted, explicitly confirmed settlement unlocks free-ride feedback. */
+  freeRideSettled?: boolean;
   elapsedSeconds?: number;
   paidJod?: number;
   status: RideStatus;
@@ -271,8 +274,12 @@ export function previewDropOff(state: RiderState, rawPoint: MapCoordinate) {
   const nextNode = previous.geometry[prefix.length - 1] ?? currentPoint;
   const tail = metres(nextNode, point) < 0.01 ? [nextNode] : campusStreetPath(nextNode, point, state.ride.routeId === 'B');
   if (!tail) return null;
-  const geometry = [...prefix, nextNode, ...tail.slice(1)];
-  const route: ResolvedJourney = { ...previous, geometry, walkingGeometry: [], distanceKm: geometryMetres(geometry) / 1000, available: geometry.length > 1 };
+  const travelled = alignTerrain([...prefix, nextNode], previous.geometry, previous.terrain);
+  const continuation = journeyRoute(state.ride.routeId, 'CUSTOM', 'CUSTOM', nextNode, point);
+  const profiled = joinTerrain({ geometry: travelled.geometry, terrain: travelled.profile },
+    tail.length > 1 ? continuation : { geometry: [], terrain: undefined });
+  const route: ResolvedJourney = { ...previous, geometry: profiled.geometry, walkingGeometry: [],
+    ...terrainRouteFields(profiled.geometry, profiled.profile), assessmentStartM: geometryMetres(prefix), available: profiled.geometry.length > 1 };
   const request = state.ride.request;
   const origin = request.journey?.originPoint ?? endpoint(state, 'pickup');
   const quote = calculateFare(route.distanceKm, request.pricing?.passDiscount ?? false, request.pricing?.walkDiscount ?? false, locationFees(origin, point));
@@ -603,7 +610,7 @@ export function RiderProvider({
 
   const finishFreeRide = useCallback((expectedTotal: number) => {
     return commitState((current) => {
-      if (current.ride.status !== 'active' || !current.ride.freeRide || !current.ride.request) return null;
+      if (current.ride.status !== 'active' || !current.ride.freeRide || current.ride.freeRideSettled || !current.ride.request || !Number.isFinite(expectedTotal)) return null;
       const quote = freeRideQuote(current);
       const delta = roundJod(quote.fareJod - (current.ride.paidJod ?? current.ride.fareJod));
       if (Math.abs(quote.fareJod - expectedTotal) > 0.00001 || current.walletJod < delta) return null;
@@ -611,11 +618,12 @@ export function RiderProvider({
       const geometry = geometryPrefix(previous.geometry, current.ride.progress);
       const stop = geometry[geometry.length - 1];
       if (!stop) return null;
-      const route = { ...previous, geometry, distanceKm: quote.distanceKm, elevationGainM: previous.elevationGainM * current.ride.progress };
+      const profiled = alignTerrain(geometry, previous.geometry, previous.terrain);
+      const route = { ...previous, geometry: profiled.geometry, ...terrainRouteFields(profiled.geometry, profiled.profile) };
       const journey = { ...current.ride.request.journey!, destinationId: placeIdAt(stop), destinationPoint: stop, distanceKm: quote.distanceKm, route };
       return { ...current, destinationId: placeIdAt(stop), destinationPoint: stop, walletJod: roundJod(current.walletJod - delta),
-        ride: { ...current.ride, progress: 1, fareJod: quote.fareJod, paidJod: quote.fareJod,
-          tripEnergyWh: current.ride.tripEnergyWh * current.ride.progress, journey,
+        ride: { ...current.ride, progress: 1, freeRideSettled: true, fareJod: quote.fareJod, paidJod: quote.fareJod,
+          tripEnergyWh: route.distanceKm === 0 ? 0 : SCOOTERS.find((s) => s.id === current.ride.scooterId) ? assessScooter(SCOOTERS.find((s) => s.id === current.ride.scooterId)!, route, current.riderWeightKg, current.weather).tripEnergyWh : current.ride.tripEnergyWh, journey,
           request: { ...current.ride.request, journey, pricing: quote, fareJod: quote.fareJod } },
         simulationPaused: true };
     });
@@ -789,12 +797,17 @@ export function RiderProvider({
           current.ride.walkAndSave,
           current.ride.reverseDirection,
         );
-        let safeRide = current;
+        let safeRide = availableAssessment ? {
+          ...current, ride: { ...current.ride, tripEnergyWh: availableAssessment.tripEnergyWh,
+            availableEnergyWh: availableAssessment.availableEnergyWh, usableEnergyWh: availableAssessment.usableEnergyWh },
+        } : current;
         if (!availableAssessment && !current.ride.recovered) {
           const scooter = SCOOTERS.find((item) => item.id === current.ride.scooterId);
-          const detourRoute = plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection);
-          const detour = scooter
-            ? assessScooter(scooter, current.ride.reverseDirection ? { ...detourRoute, elevationGainM: 0 } : detourRoute, current.riderWeightKg, current.weather)
+          const previous = plannedRoute(current);
+          const detourRoute = recoveryJourney(previous, plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection), current.ride.progress);
+          const detour = scooter && !current.brokenScooterIds.includes(scooter.id) &&
+            !current.bookings.some((b) => b.status === 'booked' && b.reservedScooterId === scooter.id)
+            ? assessScooter(scooter, detourRoute, current.riderWeightKg, current.weather)
             : null;
           if (!detour?.eligible || !current.ride.request) return null;
           safeRide = {
@@ -804,6 +817,7 @@ export function RiderProvider({
               ...current.ride,
               routeId: 'B',
               recovered: true,
+              progress: geometryMetres(geometryPrefix(previous.geometry, current.ride.progress)) / (detourRoute.distanceKm * 1000),
               journey: snapshotJourney({ ...current, routeId: 'B' }, detourRoute),
               tripEnergyWh: detour.tripEnergyWh,
               availableEnergyWh: detour.availableEnergyWh,
@@ -840,7 +854,9 @@ export function RiderProvider({
       const progress = Math.min(1, current.ride.progress + 1 / 3 + 0.001);
       return {
         ...current,
-        ride: { ...current.ride, progress, elapsedSeconds: progress * plannedRoute(current).distanceKm / 18 * 3600, segment: Math.min(3, Math.floor(progress * 3)) },
+        ride: { ...current.ride, tripEnergyWh: assessment.tripEnergyWh,
+          availableEnergyWh: assessment.availableEnergyWh, usableEnergyWh: assessment.usableEnergyWh,
+          progress, elapsedSeconds: progress * plannedRoute(current).distanceKm / 18 * 3600, segment: Math.min(3, Math.floor(progress * 3)) },
       };
     });
   }, [commitState]);
@@ -915,11 +931,13 @@ export function RiderProvider({
     void commitState((current) => {
       if (current.ride.status !== 'active' || current.ride.recovered || !current.ride.scooterId || !current.ride.request) return null;
       const scooter = SCOOTERS.find((item) => item.id === current.ride.scooterId);
-      if (!scooter) return null;
-      const detourRoute = plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection);
+      if (!scooter || current.brokenScooterIds.includes(scooter.id) ||
+        current.bookings.some((b) => b.status === 'booked' && b.reservedScooterId === scooter.id)) return null;
+      const previous = plannedRoute(current);
+      const detourRoute = recoveryJourney(previous, plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection), current.ride.progress);
       const assessment = assessScooter(
         scooter,
-        current.ride.reverseDirection ? { ...detourRoute, elevationGainM: 0 } : detourRoute,
+        detourRoute,
         current.riderWeightKg,
         current.weather,
       );
@@ -931,6 +949,7 @@ export function RiderProvider({
           ...current.ride,
           routeId: 'B',
           recovered: true,
+          progress: geometryMetres(geometryPrefix(previous.geometry, current.ride.progress)) / (detourRoute.distanceKm * 1000),
           journey: snapshotJourney({ ...current, routeId: 'B' }, detourRoute),
           tripEnergyWh: assessment.tripEnergyWh,
           availableEnergyWh: assessment.availableEnergyWh,
@@ -943,6 +962,7 @@ export function RiderProvider({
   const finishRide = useCallback((feedback: RideFeedback) => {
     void (async () => {
       const latest = stateRef.current;
+      if (latest.ride.freeRide && !latest.ride.freeRideSettled) return;
       const requestId = latest.ride.request?.id;
       const operatorRequestedZoneA = await mockTerrainFitService.checkZoneADeficitRequest(
         latest.ride.routeId,
@@ -950,7 +970,8 @@ export function RiderProvider({
         latest.ride.walkAndSave,
       );
       await commitState((current) => {
-      if (current.ride.status !== 'active' || current.ride.request?.id !== requestId || !current.ride.scooterId || current.ride.progress < 1) return null;
+      if (current.ride.status !== 'active' || current.ride.request?.id !== requestId || !current.ride.scooterId || current.ride.progress < 1 ||
+        (current.ride.freeRide && !current.ride.freeRideSettled)) return null;
       const tripId = newId('trip');
       const eligibleAtCompletion = Boolean(eligibleAssessment(
         current,

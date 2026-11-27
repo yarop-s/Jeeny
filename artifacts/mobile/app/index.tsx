@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated, AppState, Platform, Pressable, ScrollView,
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, ArrowRight, ArrowUpDown, Award, ChevronDown, Clock3, Compass, Info, Languages, Map as MapIcon, MapPin, Menu, MessageSquareWarning, Navigation, ShieldCheck, Ticket, Wallet, X, Zap } from 'lucide-react-native';
 import { CampusMap } from '@/components/CampusMap';
+import { TerrainLegend } from '@/components/rider/TerrainLegend';
 import { JeenyLogo } from '@/components/JeenyLogo';
 import { useColors } from '@/hooks/useColors';
 import { campusPlace } from '@/src/engine/journey';
@@ -176,7 +177,7 @@ export default function RiderHome() {
   const topPad = Platform.OS === 'web' ? Math.max(insets.top, 67) : insets.top;
   const bottomPad = (Platform.OS === 'web' ? 34 : insets.bottom) + 8;
   const usable = winH - topPad - bottomPad;
-  const mapH = Math.round(Math.min(230, Math.max(128, usable * 0.255)));
+  const mapH = Math.round(Math.min(210, Math.max(128, usable * 0.255 - 50)));
   const Arrow = ar ? ArrowLeft : ArrowRight;
   const BackIcon = ar ? ArrowRight : ArrowLeft;
   const mapPick = pickMode === 'dropoff' ? 'destination' : pickMode;
@@ -359,8 +360,10 @@ export default function RiderHome() {
 
             {/* Map + overlays */}
             <View>
+              <View>
               <CampusMap
                 geometry={model.route.geometry}
+                terrain={model.route.terrain}
                 walkingGeometry={model.route.walkingGeometry}
                 originId={state.originId}
                 destinationId={state.destinationId}
@@ -401,6 +404,8 @@ export default function RiderHome() {
                   ) : <Text testID="route-unavailable" style={[styles.distLabel, { color: c.danger }]}>{t('routeUnavailable')}</Text>}
                 </View>
               )}
+              </View>
+              <TerrainLegend route={model.route} arabic={ar} />
             </View>
 
             {/* Mode bar */}

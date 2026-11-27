@@ -1,5 +1,6 @@
 import { ROUTES, calculateWalkMeters, type RouteId, type TerrainRoute } from './physics';
 import { campusStreetPath, geometryMetres, metres, snapToStreet } from './campusStreets';
+import { alignTerrain, joinTerrain, modeledClimb, profileAligned, reverseTerrain, terrainRouteFields, unavailableProfile } from './terrain';
 
 export type PlaceId = 'ASU' | 'SHAFA' | 'ENGINEERING' | 'LIBRARY' | 'SPORTS' | 'CUSTOM';
 export type DistanceScenario = 'route' | 2 | 3;
@@ -41,11 +42,11 @@ export const MAP_CENTER = { latitude: 32.0435, longitude: 35.9012 };
 export function campusPlace(id: PlaceId) {
   return CAMPUS_PLACES.find((place) => place.id === id) ?? CAMPUS_PLACES[0];
 }
-export function placeIdAt(point: MapCoordinate): PlaceId {
-  return CAMPUS_PLACES.find((station) => metres(station, point) < 1)?.id ?? 'CUSTOM';
-}
 export function isPlaceId(value: unknown): value is PlaceId {
   return value === 'CUSTOM' || CAMPUS_PLACES.some((place) => place.id === value);
+}
+export function placeIdAt(point: MapCoordinate): PlaceId {
+  return CAMPUS_PLACES.find((place) => metres(place, point) < 1)?.id ?? 'CUSTOM';
 }
 const DEMO_ELEVATION_M: Record<PlaceId, number> = { ASU: 0, SHAFA: 32, ENGINEERING: -8, LIBRARY: -3, SPORTS: 12, CUSTOM: 0 };
 export function isDownhill(origin: PlaceId, destination: PlaceId) {
@@ -65,19 +66,21 @@ export function journeyRoute(
   const baseline = ROUTES[routeId];
   const sameBenchmark = (originId === 'ASU' && destinationId === 'SHAFA') ||
     (originId === 'SHAFA' && destinationId === 'ASU');
-  const downhill = isDownhill(originId, destinationId);
   const missingCustomPoint = (originId === 'CUSTOM' && !originPoint) || (destinationId === 'CUSTOM' && !destinationPoint);
-  const geometry = missingCustomPoint ? [] : campusStreetPath(originPoint ?? campusPlace(originId), destinationPoint ?? campusPlace(destinationId), routeId === 'B') ?? [];
+  const rawGeometry = missingCustomPoint ? [] : campusStreetPath(originPoint ?? campusPlace(originId), destinationPoint ?? campusPlace(destinationId), routeId === 'B') ?? [];
+  const canonical = modeledClimb(campusStreetPath(campusPlace('ASU'), campusPlace('SHAFA'), routeId === 'B') ?? [], routeId === 'A' ? 400 : 600, baseline.gradePct);
+  const exactDemo = sameBenchmark && (!originPoint || metres(originPoint, campusPlace(originId)) < 0.01) &&
+    (!destinationPoint || metres(destinationPoint, campusPlace(destinationId)) < 0.01);
+  const aligned = exactDemo ? originId === 'ASU' ? canonical : reverseTerrain(canonical.geometry, canonical.profile)
+    : alignTerrain(rawGeometry, canonical.geometry, canonical.profile);
+  const { geometry, profile } = aligned;
   const result: ResolvedJourney = {
     ...baseline,
     name: `${campusPlace(originId).name} → ${campusPlace(destinationId).name}`,
     available: geometry.length > 1,
     geometry,
     walkingGeometry: [],
-    distanceKm: geometryMetres(geometry) / 1000,
-    elevationGainM: downhill ? 0 : sameBenchmark ? baseline.elevationGainM : Math.max(0, DEMO_ELEVATION_M[destinationId] - DEMO_ELEVATION_M[originId]),
-    gradePct: downhill ? 0 : sameBenchmark ? baseline.gradePct : 5,
-    profileNote: 'Cached street distance · modeled terrain',
+    ...terrainRouteFields(geometry, profile),
   };
   if (routeCache.size > 120) routeCache.clear();
   routeCache.set(key, result);
@@ -121,12 +124,13 @@ export function freeJourney(origin: MapCoordinate): ResolvedJourney {
   const key = `${origin.latitude}:${origin.longitude}`;
   const cached = freeCache.get(key);
   if (cached) return cached;
-  const available = CAMPUS_PLACES.map((p) => campusStreetPath(origin, p)).filter((p): p is MapCoordinate[] => !!p && p.length > 1);
-  const outbound = available.sort((a, b) => geometryMetres(b) - geometryMetres(a))[0] ?? [];
-  const geometry = [...outbound, ...outbound.slice(0, -1).reverse()];
+  const outbound = metres(origin, campusPlace('ASU')) < 0.01 ? journeyRoute('B', 'ASU', 'SHAFA').geometry
+    : campusStreetPath(origin, campusPlace('SHAFA'), true) ?? [];
+  const raw = [...outbound, ...outbound.slice(0, -1).reverse()];
+  const canonical = journeyRoute('B', 'ASU', 'SHAFA');
+  const { geometry, profile } = alignTerrain(raw, canonical.geometry, canonical.terrain);
   const result: ResolvedJourney = { ...ROUTES.B, id: 'A', name: 'Simulated free ride', geometry, walkingGeometry: [],
-    available: geometry.length > 1, distanceKm: geometryMetres(geometry) / 1000,
-    gradePct: 5, elevationGainM: 32, profileNote: 'Supported cached-street simulation · modeled terrain' };
+    available: geometry.length > 1, ...terrainRouteFields(geometry, profile) };
   if (freeCache.size > 60) freeCache.clear();
   freeCache.set(key, result);
   return result;
@@ -144,24 +148,57 @@ export function walkingJourney(route: ResolvedJourney, gradeCap: number): Resolv
     if (remaining < length) {
       const fraction = remaining / length;
       const split = { latitude: a.latitude + (b.latitude - a.latitude) * fraction, longitude: a.longitude + (b.longitude - a.longitude) * fraction };
-      const geometry = [split, ...route.geometry.slice(i)];
-      return { ...route, geometry, walkingGeometry: [...walked, split], distanceKm: geometryMetres(geometry) / 1000, elevationGainM: 0, gradePct: 0 };
+      const { geometry, profile } = alignTerrain([split, ...route.geometry.slice(i)], route.geometry, route.terrain);
+      return { ...route, geometry, walkingGeometry: [...walked, split], ...terrainRouteFields(geometry, profile) };
     }
     remaining -= length;
     walked.push(b);
   }
-  return { ...route, available: false, geometry: [], walkingGeometry: walked, distanceKm: 0, elevationGainM: 0, gradePct: 0 };
+  return { ...route, available: false, geometry: [], walkingGeometry: walked, ...terrainRouteFields([], unavailableProfile([])) };
 }
 
 export function journeyGeometry(originId: PlaceId, destinationId: PlaceId, routeId: RouteId = 'A'): MapCoordinate[] {
   return journeyRoute(routeId, originId, destinationId).geometry;
 }
 
+/** Retain travelled streets and join the alternate at the next shared road node. */
+export function recoveryJourney(previous: ResolvedJourney, alternate: ResolvedJourney, progress: number): ResolvedJourney {
+  const prefix = geometryPrefix(previous.geometry, progress);
+  const current = prefix.at(-1);
+  if (current) {
+    const j = alternate.geometry.findIndex((p, k) => k > 0 && Math.abs(metres(alternate.geometry[k - 1], current) + metres(current, p) - metres(alternate.geometry[k - 1], p)) < 0.001);
+    if (j > 0) {
+      const first = alignTerrain(prefix, previous.geometry, previous.terrain);
+      const second = alignTerrain([current, ...alternate.geometry.slice(j)], alternate.geometry, alternate.terrain);
+      const joined = joinTerrain({ geometry: first.geometry, terrain: first.profile }, { geometry: second.geometry, terrain: second.profile });
+      return { ...alternate, geometry: joined.geometry, walkingGeometry: previous.walkingGeometry,
+        ...terrainRouteFields(joined.geometry, joined.profile), assessmentStartM: geometryMetres(prefix) };
+    }
+  }
+  for (let i = Math.max(0, prefix.length - 1); i < previous.geometry.length; i++) {
+    const j = alternate.geometry.findIndex((p) => metres(p, previous.geometry[i]) < 0.01);
+    if (j < 0 || j === alternate.geometry.length - 1) continue;
+    const first = alignTerrain([...prefix, ...previous.geometry.slice(prefix.length - 1, i + 1)], previous.geometry, previous.terrain);
+    const second = alignTerrain(alternate.geometry.slice(j), alternate.geometry, alternate.terrain);
+    const joined = joinTerrain({ geometry: first.geometry, terrain: first.profile }, { geometry: second.geometry, terrain: second.profile });
+    return { ...alternate, geometry: joined.geometry, walkingGeometry: previous.walkingGeometry, ...terrainRouteFields(joined.geometry, joined.profile), assessmentStartM: geometryMetres(prefix) };
+  }
+  return { ...alternate, available: false, terrain: unavailableProfile(alternate.geometry) };
+}
+
 /** New snapshots freeze the complete measured route; legacy bookings keep their paid benchmark. */
 export function snapshotRoute(snapshot: JourneySnapshot, routeId: RouteId): ResolvedJourney {
-  if (snapshot.route) return snapshot.route;
+  if (snapshot.route) {
+    if (profileAligned(snapshot.route.geometry, snapshot.route.terrain)) return snapshot.route;
+    const old = snapshot.route;
+    const source = journeyRoute(routeId, snapshot.originId, snapshot.destinationId, snapshot.originPoint, snapshot.destinationPoint);
+    // Old snapshots may reuse only demonstrably covered edges; never their aggregate elevation.
+    const aligned = old.terrain ? { geometry: old.geometry, profile: unavailableProfile(old.geometry) }
+      : alignTerrain(old.geometry, source.geometry, source.terrain);
+    return { ...old, geometry: aligned.geometry, ...terrainRouteFields(aligned.geometry, aligned.profile) };
+  }
   return {
-    ...journeyRoute(routeId, snapshot.originId, snapshot.destinationId, snapshot.originPoint, snapshot.destinationPoint),
+    ...journeyRoute(routeId, snapshot.originId, snapshot.destinationId),
     distanceKm: snapshot.distanceKm,
     profileNote: 'Legacy prepaid benchmark simulation',
   };

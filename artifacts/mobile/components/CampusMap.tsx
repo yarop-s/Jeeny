@@ -7,6 +7,7 @@ import { Bike, LocateFixed, MapPin, Minus, Plus, Compass, WifiOff, X } from 'luc
 import { useColors } from '@/hooks/useColors';
 import { CAMPUS_PLACES, MAP_CENTER } from '@/src/engine/journey';
 import type { MapCoordinate, PlaceId } from '@/src/engine/journey';
+import { geometryKey, terrainSegments, type TerrainProfile } from '@/src/engine/terrain';
 
 const TILE = 256;
 const MIN_ZOOM = 12;
@@ -50,6 +51,7 @@ type PickMode = 'pickup' | 'destination' | null;
 
 interface CampusMapProps {
   geometry: MapCoordinate[];
+  terrain?: TerrainProfile;
   walkingGeometry: MapCoordinate[];
   originId: PlaceId | string;
   destinationId: PlaceId | string;
@@ -95,7 +97,7 @@ function fitView(geometry: MapCoordinate[], w: number, h: number) {
 }
 
 export function CampusMap({
-  geometry, walkingGeometry, originId, destinationId, originPoint, destinationPoint, scooters, movingScooterId, movingScooterPoint,
+  geometry, terrain, walkingGeometry, originId, destinationId, originPoint, destinationPoint, scooters, movingScooterId, movingScooterPoint,
   pickMode, arabic, disabled, height = 210, labels, onScooterPress, onPickStation, onPickCoordinate,
 }: CampusMapProps) {
   const c = useColors();
@@ -106,9 +108,37 @@ export function CampusMap({
   const [failed, setFailed] = useState<Record<string, true>>({});
   const [callout, setCallout] = useState<PlaceId | null>(null);
   const zoomRef = useRef(zoom);
-  const webDrag = useRef<{ x: number; y: number; pointerId: number } | null>(null);
-  const suppressClick = useRef(false);
   zoomRef.current = zoom;
+  const webDrag = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
+  const suppressTap = useRef(false);
+  // Browsers may start native image dragging before RN's responder captures a mouse.
+  // Pointer capture is web-only; native continues to use PanResponder.
+  const webPointerHandlers = Platform.OS === 'web' ? {
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest?.('[role="button"]')) return;
+      webDrag.current = { x: e.clientX, y: e.clientY, dragging: false };
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const start = webDrag.current;
+      if (!start) return;
+      const dx = e.clientX - start.x; const dy = e.clientY - start.y;
+      if (!start.dragging && Math.abs(dx) <= 6 && Math.abs(dy) <= 6) return;
+      start.dragging = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag({ dx, dy });
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      const start = webDrag.current;
+      if (start?.dragging) {
+        const dx = e.clientX - start.x; const dy = e.clientY - start.y;
+        setCenter((prev) => ({ x: prev.x - dx, y: prev.y - dy }));
+        suppressTap.current = true;
+      }
+      webDrag.current = null;
+      setDrag({ dx: 0, dy: 0 });
+    },
+    onPointerCancel: () => { webDrag.current = null; setDrag({ dx: 0, dy: 0 }); },
+  } : {};
 
   const pan = useRef(
     PanResponder.create({
@@ -125,9 +155,7 @@ export function CampusMap({
   ).current;
 
   // Fit each newly selected route exactly once (by geometry key). Never on progress or pan.
-  const geomKey = geometry.length > 1
-    ? `${geometry.length}:${geometry[0].latitude.toFixed(5)},${geometry[0].longitude.toFixed(5)}:${geometry[geometry.length - 1].latitude.toFixed(5)},${geometry[geometry.length - 1].longitude.toFixed(5)}`
-    : '';
+  const geomKey = useMemo(() => geometry.length > 1 ? geometryKey(geometry) : '', [geometry]);
   const fittedKey = useRef('');
   const geometryRef = useRef(geometry);
   geometryRef.current = geometry;
@@ -186,8 +214,12 @@ export function CampusMap({
     }
   };
 
+  const segments = useMemo(() => terrainSegments(geometry, terrain), [geometry, terrain]);
+  const projectedSegments = useMemo(() => segments.map((s) => {
+    const a = project(s.a, zoom); const b = project(s.b, zoom);
+    return { color: s.color, points: `${a.x},${a.y} ${b.x},${b.y}` };
+  }), [segments, zoom]);
   const route = geometry.map(toScreen);
-  const points = route.map((p) => `${p.x},${p.y}`).join(' ');
   const anyFailed = Object.keys(failed).length > 0;
   const viewCenter = unproject(cx, cy, zoom);
   const outside = !inCoverage(viewCenter);
@@ -199,7 +231,7 @@ export function CampusMap({
     else setCallout((cur) => (cur === id ? null : id));
   };
   const backgroundTap = (e: GestureResponderEvent) => {
-    if (suppressClick.current) { suppressClick.current = false; return; }
+    if (suppressTap.current) { suppressTap.current = false; return; }
     if (!pickMode) { setCallout(null); return; }
     let { locationX, locationY } = e.nativeEvent;
     if (Platform.OS === 'web') {
@@ -212,39 +244,6 @@ export function CampusMap({
     const point = unproject(locationX - tx, locationY - ty, zoom);
     onPickCoordinate?.(pickMode, point);
   };
-  // Browser pointer capture keeps map dragging independent of Pressable's click
-  // responder. Native keeps PanResponder and native locationX/locationY.
-  const webHandlers = Platform.OS === 'web' ? {
-    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
-      const pointer = event.nativeEvent;
-      if (pointer.button !== 0) return;
-      suppressClick.current = false;
-      webDrag.current = { x: pointer.clientX, y: pointer.clientY, pointerId: pointer.pointerId };
-      event.currentTarget.setPointerCapture(pointer.pointerId);
-    },
-    onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
-      const start = webDrag.current;
-      const pointer = event.nativeEvent;
-      if (!start || start.pointerId !== pointer.pointerId) return;
-      const dx = pointer.clientX - start.x;
-      const dy = pointer.clientY - start.y;
-      if (Math.abs(dx) + Math.abs(dy) > 6) {
-        suppressClick.current = true;
-        setDrag({ dx, dy });
-      }
-    },
-    onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
-      const start = webDrag.current;
-      const pointer = event.nativeEvent;
-      if (!start || start.pointerId !== pointer.pointerId) return;
-      if (suppressClick.current) {
-        setCenter((previous) => ({ x: previous.x - (pointer.clientX - start.x), y: previous.y - (pointer.clientY - start.y) }));
-      }
-      webDrag.current = null;
-      setDrag({ dx: 0, dy: 0 });
-    },
-    onPointerCancel: () => { webDrag.current = null; setDrag({ dx: 0, dy: 0 }); suppressClick.current = true; },
-  } : {};
 
   const calloutPlace = callout ? CAMPUS_PLACES.find((p) => p.id === callout) : null;
   const calloutPos = calloutPlace ? toScreen(calloutPlace) : null;
@@ -257,10 +256,10 @@ export function CampusMap({
   return (
     <View
       {...(Platform.OS === 'web' ? ({ dir: 'ltr' } as object) : {})}
-      style={[styles.container, { height, backgroundColor: c.mapBase, borderColor: pickMode ? c.magenta : c.border }, Platform.OS !== 'web' && { direction: 'ltr' }]}
+      style={[styles.container, { height, backgroundColor: c.mapBase, borderColor: pickMode ? c.magenta : c.border }, Platform.OS !== 'web' ? { direction: 'ltr' } : { userSelect: 'none', touchAction: 'none' } as object]}
       onLayout={onLayout}
       accessibilityLabel={arabic ? 'خريطة الحرم الجامعي، اسحب للتنقل' : 'Campus map, drag to pan'}
-      {...(Platform.OS === 'web' ? {} : pan.panHandlers)}
+      {...(Platform.OS === 'web' ? webPointerHandlers as object : pan.panHandlers)}
     >
       {size.w ? <StreetLayer streets={streets} tx={tx} ty={ty} w={size.w} h={size.h} color={c.white} /> : null}
       {tiles.map((tile) =>
@@ -268,6 +267,7 @@ export function CampusMap({
           <Image
             key={tile.key}
             source={{ uri: `https://tile.openstreetmap.org/${tile.key}.png` }}
+            {...(Platform.OS === 'web' ? { draggable: false } as object : {})}
             onError={() => setFailed((prev) => ({ ...prev, [tile.key]: true }))}
             style={[styles.tile, { left: tile.left, top: tile.top }]}
             accessibilityIgnoresInvertColors
@@ -278,14 +278,16 @@ export function CampusMap({
         testID="map-surface"
         accessibilityLabel={pickMode ? (arabic ? 'اضغط لاختيار نقطة' : 'Tap to choose a point') : undefined}
         onPress={backgroundTap}
-        {...webHandlers as object}
-        style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(243,244,247,0.18)' }, Platform.OS === 'web' && { touchAction: 'none' }]}
+        style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(243,244,247,0.18)' }]}
       />
       {size.w ? (
         <Svg pointerEvents="none" width={size.w} height={size.h} style={StyleSheet.absoluteFill}>
           <Polyline points={walkingGeometry.map(toScreen).map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={c.slateSoft} strokeWidth={4} strokeDasharray="5 5" />
-          <Polyline points={points} fill="none" stroke={c.white} strokeWidth={9} strokeLinecap="round" strokeLinejoin="round" />
-          <Polyline points={points} fill="none" stroke={c.purple} strokeWidth={5} strokeLinecap="round" strokeLinejoin="round" />
+          <G transform={`translate(${tx} ${ty})`}>
+            {projectedSegments.map((s, i) => <Polyline key={`outline-${i}`} points={s.points} fill="none" stroke={c.slate} strokeWidth={10} strokeLinecap="round" strokeLinejoin="round" />)}
+            {projectedSegments.map((s, i) => <Polyline key={`halo-${i}`} points={s.points} fill="none" stroke={c.white} strokeWidth={8} strokeLinecap="round" strokeLinejoin="round" />)}
+            {projectedSegments.map((s, i) => <Polyline key={`terrain-${i}`} points={s.points} fill="none" stroke={s.color} strokeWidth={5} strokeLinecap="round" strokeLinejoin="round" />)}
+          </G>
           {route.length ? <Circle cx={route[0].x} cy={route[0].y} r={5} fill={c.success} stroke={c.white} strokeWidth={2} /> : null}
           {route.length ? <Circle cx={route[route.length - 1].x} cy={route[route.length - 1].y} r={5} fill={c.magenta} stroke={c.white} strokeWidth={2} /> : null}
         </Svg>
@@ -364,10 +366,10 @@ export function CampusMap({
         </View>
       ) : null}
 
-      <View style={styles.controls}>
-        <MapButton label="Zoom in" testID="map-zoom-in" onPress={() => changeZoom(1)}><Plus size={17} color={c.slate} /></MapButton>
-        <MapButton label="Zoom out" testID="map-zoom-out" onPress={() => changeZoom(-1)}><Minus size={17} color={c.slate} /></MapButton>
-        <MapButton label={labels.recenter} testID="map-recenter" onPress={recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
+      <View style={[styles.controls, height < 160 && { gap: 3 }]}>
+        <MapButton compact={height < 160} label={arabic ? 'تكبير' : 'Zoom in'} testID="map-zoom-in" onPress={() => changeZoom(1)}><Plus size={17} color={c.slate} /></MapButton>
+        <MapButton compact={height < 160} label={arabic ? 'تصغير' : 'Zoom out'} testID="map-zoom-out" onPress={() => changeZoom(-1)}><Minus size={17} color={c.slate} /></MapButton>
+        <MapButton compact={height < 160} label={labels.recenter} testID="map-recenter" onPress={recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
       </View>
 
       {outside ? (
@@ -388,7 +390,7 @@ export function CampusMap({
           <Text style={[styles.legendText, { color: c.slateSoft }]}>{arabic ? 'سكوتر' : 'Scooter'}</Text>
         </View>
       )}
-      <Text pointerEvents="none" style={[styles.attribution, { color: c.slateSoft }]}>© OpenStreetMap contributors · {labels.demoPath}</Text>
+      <Text pointerEvents="none" numberOfLines={1} style={[styles.attribution, { color: c.slateSoft, writingDirection: 'ltr' }]}>© OpenStreetMap contributors</Text>
     </View>
   );
 }
@@ -427,10 +429,10 @@ function MovingMarker({ id, point, zoom, arabic, onPress }: { id: string; point:
   );
 }
 
-function MapButton({ children, onPress, label, testID }: { children: React.ReactNode; onPress: () => void; label: string; testID: string }) {
+function MapButton({ children, onPress, label, testID, compact }: { children: React.ReactNode; onPress: () => void; label: string; testID: string; compact?: boolean }) {
   const c = useColors();
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} testID={testID} onPress={onPress} style={({ pressed }) => [styles.mapBtn, { backgroundColor: c.card, opacity: pressed ? 0.75 : 1 }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} testID={testID} onPress={onPress} style={({ pressed }) => [styles.mapBtn, compact && { width: 30, height: 30, borderRadius: 9 }, { backgroundColor: c.card, opacity: pressed ? 0.75 : 1 }]}>
       {children}
     </Pressable>
   );
