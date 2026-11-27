@@ -6,3 +6,6 @@
 .cache
 /generated-artifacts/
 /artifacts/mobile/static-build/
+/attached_assets/imported_slides/
+/.pythonlibs/
+__pycache__/

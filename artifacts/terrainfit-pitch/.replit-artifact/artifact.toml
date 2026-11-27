@@ -1,0 +1,28 @@
+kind = "slides"
+previewPath = "/terrainfit-pitch/"
+title = "JEENY TERRAINFIT — Competition Pitch"
+description = "Eight-slide evidence-led Mobility × AI Hackathon pitch and rehearsal package."
+version = "1.0.0"
+id = "artifacts/terrainfit-pitch"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/terrainfit-pitch/" ]
+localPort = 18128
+
+[services.development]
+run = "pnpm --filter @workspace/terrainfit-pitch run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/terrainfit-pitch", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/terrainfit-pitch/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18128"
+BASE_PATH = "/terrainfit-pitch/"

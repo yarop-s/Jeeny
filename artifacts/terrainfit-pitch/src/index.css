@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-primary: var(--slide-primary);
+  --color-accent: var(--slide-accent);
+  --color-bg: var(--slide-bg);
+  --color-text: var(--slide-text);
+  --color-muted: var(--slide-muted);
+  --color-deep: var(--slide-deep);
+  --color-paper: var(--slide-paper);
+  --font-display: var(--font-display-family);
+  --font-body: var(--font-body-family);
+}
+
+:root {
+  /* Replace these with brand colors */
+  --slide-primary: #EC008C;
+  --slide-accent: #B4EB00;
+  --slide-bg: #FFF0F7;
+  --slide-text: #281333;
+  --slide-muted: #6E5577;
+  --slide-deep: #360053;
+  --slide-paper: #FFFFFF;
+  --font-display-family: 'Bricolage Grotesque', system-ui, sans-serif;
+  --font-body-family: 'Figtree', system-ui, sans-serif;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--slide-bg);
+  color: var(--slide-text);
+}
+
+.slide {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.slide-viewer {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

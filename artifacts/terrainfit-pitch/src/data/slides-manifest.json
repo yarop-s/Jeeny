@@ -1,0 +1,66 @@
+[
+  {
+    "id": "48268b6b-4751-4dad-aa12-0fb38f4caec1",
+    "position": 1,
+    "filepath": "src/pages/slides/Cover.tsx",
+    "title": "JEENY TERRAINFIT",
+    "description": "Cover",
+    "speakerNotes": "00:00\u201300:14 \u00b7 14 seconds\n\n**Say:** \u201cWe are Team Unexpected. Jeeny TerrainFit starts with a simple question: which scooter fits this trip? Because closest is not always capable.\u201d\n\n**Cue:** Point to the original supplied logo. No app claims or introductions of unconfirmed individual roles."
+  },
+  {
+    "id": "ecdaf051-52f7-4208-960f-01d26b1a86c4",
+    "position": 2,
+    "filepath": "src/pages/slides/Problem.tsx",
+    "title": "A short trip can still be a difficult climb",
+    "description": "Problem and Track 01 fit",
+    "speakerNotes": "00:14\u201300:38 \u00b7 24 seconds\n\n**Say:** \u201cFor a campus rider facing a climb, proximity is only part of the decision. Route, rider and vehicle conditions matter together. We address Track One, Jeeny Micro-Mobility. Local demand still needs validation; we are not presenting unverified survey percentages.\u201d\n\n**Cue:** State the specific decision problem, not an invented student interview. Supporting research is contextual, not proof of local demand. Sanders, Branion-Calles & Nelson (2020), *To scoot or not to scoot*, Transportation Research A 139, 217\u2013227, DOI 10.1016/j.tra.2020.07.009. This study is in Tempe, Arizona, not ASU Amman. https://www.sciencedirect.com/science/article/pii/S0965856420306522"
+  },
+  {
+    "id": "ba0c81b9-c841-4cc9-97be-58e352232243",
+    "position": 3,
+    "filepath": "src/pages/slides/Solution.tsx",
+    "title": "Match the scooter to the route",
+    "description": "Solution flow",
+    "speakerNotes": "00:38\u201301:01 \u00b7 23 seconds\n\n**Say:** \u201cThe rider chooses pickup and destination. TerrainFit reads a supported, modeled route, checks nearby vehicles, then recommends an eligible option\u2014or withholds it. This is a bilingual, rider-only local simulation. Walking is offered only when the remaining route can pass.\u201d\n\n**Cue:** Trace the four-step process once. Do not call the recommendation an AI prediction."
+  },
+  {
+    "id": "3690cae8-3cd5-4ac6-902f-1fa6040bda4a",
+    "position": 4,
+    "filepath": "src/pages/slides/AppDemo.tsx",
+    "title": "Watch the route decision change",
+    "description": "Actual app demonstration",
+    "speakerNotes": "01:01\u201301:40 \u00b7 39 seconds\n\n**Say:** \u201cAt seventy-five kilograms, from ASU Main Gate to Shafa Badran, both routes pass in dry conditions. Change to wet: Route A becomes unavailable; Route B remains eligible. Their displayed fare and time are identical. The screenshots show eligibility\u2014not measured performance or a completed booking.\u201d\n\n**Cue:** Use the exact tested sequence and figures in `runtime-evidence.md`; do not improvise a different origin or arbitrary map location. Show the Instant recommendation for Pro 600W B, then the dry and wet Route screenshots. Budget approximately 14 seconds for actions and pointing. For an optional live view use Account \u2192 About this demo \u2192 Wet \u2192 Close \u2192 Route. Do not request or book a scooter: those steps were not observed. The UI does not expose individual gate reasons; the engine explanation is source-derived.\n\n**Transition:** Advance directly to campus context. Start the clip without a separate speech."
+  },
+  {
+    "id": "248ce539-0cf2-470a-b1cc-31ccfabbc6f4",
+    "position": 5,
+    "filepath": "src/pages/slides/CampusVideo.tsx",
+    "title": "The campus behind the use case",
+    "description": "Supplied campus video",
+    "speakerNotes": "01:40\u201302:11 \u00b7 31 seconds\n\n**Say:** Nothing during playback.\n\n**Cue:** Start original video within 1.92 seconds. Play all **29.08 seconds at 1\u00d7**, with original 960:944 aspect. This is campus context, not footage of the app operating. Do not talk over the clip. PDF is a still poster only."
+  },
+  {
+    "id": "fbca9664-6884-43ef-83e2-a67a3a681086",
+    "position": 6,
+    "filepath": "src/pages/slides/Technology.tsx",
+    "title": "Explain the decision before the ride",
+    "description": "Technology and five gates",
+    "speakerNotes": "02:11\u201302:42 \u00b7 31 seconds\n\n**Say:** \u201cThe engine is deterministic and physics-informed, not trained AI. It checks zone and permit, grade and grip, a twenty-percent usable-battery reserve, peak power, and thermal condition plus brakes. Unknown terrain cannot pass terrain-dependent checks. Vehicle verification flags are demo assumptions. Our difference is an explainable route-fit decision\u2014not an unsupported claim about competitors.\u201d\n\n**Cue:** Indicate five gates visually. If challenged, explain reserve against health-adjusted usable capacity and the simplified threshold model, not a certification."
+  },
+  {
+    "id": "66b459e7-e63f-4bac-9cb4-e9bf667e2923",
+    "position": 7,
+    "filepath": "src/pages/slides/Impact.tsx",
+    "title": "Test value before setting prices",
+    "description": "Impact and business model",
+    "speakerNotes": "02:42\u201303:07 \u00b7 25 seconds\n\n**Say:** \u201cRiders could pay per ride or pass. An operator service or university pilot could support delivery. Those are commercial hypotheses, not partners or validated prices. A controlled pilot must measure completion, energy, willingness to pay and full operating costs before we claim impact or viable economics.\u201d\n\n**Cue:** Keep \u201ccould\u201d and \u201chypotheses.\u201d No car-comparison savings, CO\u2082 outcome or survey percentage."
+  },
+  {
+    "id": "fe4ba445-84b0-4349-8cde-41adfb43b544",
+    "position": 8,
+    "filepath": "src/pages/slides/PilotAsk.tsx",
+    "title": "One route. One verified vehicle profile",
+    "description": "Pilot, team and Jeeny ask",
+    "speakerNotes": "03:07\u201303:30 \u00b7 23 seconds\n\n**Say:** \u201cWe are Ahmad Abu Touq, Yaarob Saadeddine and Ahmad Tarabieh, with shared ownership. Jeeny, we ask for vehicle specifications, technical and operations review, and an approved pilot path. Validate one profile, obtain corridor approval, then expand only on evidence.\u201d\n\n**Cue:** Hold the ask and names onscreen. Do not assign roles that were not supplied."
+  }
+]

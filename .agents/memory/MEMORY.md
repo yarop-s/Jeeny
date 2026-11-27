@@ -4,3 +4,4 @@
 - [Browser test prerequisites](browser-test-prerequisites.md) — Chromium needs separate Nix libraries; remote key commands can leave physical-key delivery unverified.
 - [Terrain modeling authorization](terrain-provenance.md) — Unsupported streets intentionally fail terrain checks; preserve paid terms rather than invent elevations to keep them eligible.
 - [Bounded rider layout](inline-map-interaction.md) — Main Instant/Route screens must not scroll or expand on map interaction; this supersedes the earlier scrolling contract.
+- [Competition evidence](competition-evidence.md) — Official scorecard governs evaluation; current app governs claims, and missing survey/media-playback evidence stays explicit.

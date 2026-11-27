@@ -1,0 +1,72 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "o7YAia-mpBHUJQgIw8tAs"
+uri = "file://.local/outputs/JEENY-TERRAINFIT-Competition.pdf"
+type = "pdf"
+title = "JEENY TERRAINFIT — presentation PDF"
+description = "Matching eight-slide deck. Slide 5 is a static video poster; PDF does not play the clip."
+logical_id = "1a0a691f-d5ee-4d40-9dd3-bc6476a03801"
+content_hash = "sha256:4cd490c27aac80f10aa121d7223e9fba288315c2f5a9f885ccfa31bc02cf4fb7"
+size = 773696
+mtime_ms = 1795816304274
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/1a0a691f-d5ee-4d40-9dd3-bc6476a03801/135c3e8b-0448-4797-9452-1bc25d229813"
+storage_version_token = "1795816308480060"
+content_type = "application/pdf"
+
+[[outputs]]
+id = "qla5sN51i44vo0zg00g-n"
+uri = "file://generated-artifacts/terrainfit-pitch/JEENY-TERRAINFIT-Competition.pptx"
+type = "slides"
+title = "JEENY TERRAINFIT — editable PowerPoint"
+description = "Eight slides with speaker notes and the full original locally embedded campus video. Desktop PowerPoint playback still needs an event-laptop check."
+logical_id = "1652e737-3bfa-4026-9fef-f404a745f29d"
+content_hash = "sha256:bc7d087c69b3bad6d452ae2c5e048e7d4be8837d3651d2e62588e31d8e028879"
+size = 13828582
+mtime_ms = 1795816305782
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/1652e737-3bfa-4026-9fef-f404a745f29d/18ed20d8-88c1-4461-b84d-0156f3191f38"
+storage_version_token = "1795816309890154"
+content_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+[[outputs]]
+id = "r-8vDJfdcUDExgLjeAo-g"
+uri = "file://generated-artifacts/terrainfit-pitch/TerrainFit-Rehearsal-and-Judges.pdf"
+type = "pdf"
+title = "TerrainFit — script and judge preparation"
+description = "Ten-page rehearsal pack: timed script, team introduction, 30-second explanation, 20 judge Q&As, runtime evidence, fallback instructions and skeptical scorecard review."
+logical_id = "80bc311f-c89c-4af1-ba12-6deec905dec2"
+content_hash = "sha256:c79fa9233bccc2912b95658e3a6e184026d41c1f807d0c20140f0a29c88f1013"
+size = 149437
+mtime_ms = 1795816259194
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/80bc311f-c89c-4af1-ba12-6deec905dec2/a62ec9a6-da51-459f-a162-224c21880ada"
+storage_version_token = "1795816475299976"
+content_type = "application/pdf"
+
+[[outputs]]
+id = "aRHDUfMNlLFVKn5AOzXao"
+uri = "file://generated-artifacts/terrainfit-pitch/rendered/montage.png"
+type = "image"
+title = "TerrainFit — eight-slide montage"
+description = "All eight final slides at a glance."
+logical_id = "386d59e3-c771-474e-af2b-27b25da399c8"
+content_hash = "sha256:192aca532b265c2cfd0e6e72447336e64bc1272d1503e28b92bc8e8cb9b66116"
+size = 661900
+mtime_ms = 1795816130346
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/386d59e3-c771-474e-af2b-27b25da399c8/cc2baa81-5815-40b9-a431-613278f76309"
+storage_version_token = "1795816476596555"
+content_type = "image/png"
+
+[[outputs]]
+id = "xhtnh6kWs1710s0kbz5QV"
+uri = "file://generated-artifacts/terrainfit-pitch/TerrainFit-Complete-Competition-Package.zip"
+type = "unspecified"
+title = "TerrainFit — complete competition package"
+description = "Editable PPTX, matching PDF, original offline video, notes, audits, scorecard mapping, verified screenshots, montage, source and generation scripts."
+logical_id = "e4bfecd7-e677-4a88-bd54-73807f59b249"
+content_hash = "sha256:0a22d7beabd85e50503eb29d4a66ac94ee46ea95709edc300bcf4dfeb582d5dd"
+size = 35951138
+mtime_ms = 1795816461858
+storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/e4bfecd7-e677-4a88-bd54-73807f59b249/632b49ab-08a3-439b-ba1e-199ab1c2f28a"
+storage_version_token = "1795816478262759"
+content_type = "application/octet-stream"
