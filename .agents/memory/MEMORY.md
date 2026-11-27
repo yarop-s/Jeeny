@@ -1,1 +1,1 @@
-- [TerrainFit calibration intent](terrainfit-scope.md) — The slide-reference energy equations are intentional acceptance constraints, not a vehicle model to replace.
+- [TerrainFit scope and calibration](terrainfit-scope.md) — Preserve the slide-reference energy model; mobile is rider-only, without the reference site's judge or operator dashboards.

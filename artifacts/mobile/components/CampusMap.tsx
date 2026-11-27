@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Circle, G, Path, Rect, Text as SvgText } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 
 interface CampusMapProps {
   onScooterPress: (scooterId: 'A' | 'B') => void;
+  onEndpointPress: (endpoint: 'start' | 'end') => void;
   brokenScooterIds: string[];
+  reservedScooterIds: string[];
   wet: boolean;
   recovered: boolean;
   routeId: 'A' | 'B';
@@ -15,7 +17,9 @@ interface CampusMapProps {
 
 export function CampusMap({
   onScooterPress,
+  onEndpointPress,
   brokenScooterIds,
+  reservedScooterIds,
   wet,
   recovered,
   routeId,
@@ -24,13 +28,18 @@ export function CampusMap({
 }: CampusMapProps) {
   const colors = useColors();
   const [zoom, setZoom] = useState(1);
+  const markerPosition = (x: number, y: number) => ({
+    left: `${((170 + (x - 170) * zoom) / 340) * 100}%` as const,
+    top: `${((102 + (y - 102) * zoom) / 204) * 100}%` as const,
+  });
 
   return (
-    <View style={styles.container}>
+    <View {...(Platform.OS === 'web' ? { dir: 'ltr' } : {})} style={styles.container}>
       <Svg
         width="100%"
-        height={204}
+        height={164}
         viewBox="0 0 340 204"
+        preserveAspectRatio="none"
         accessibilityLabel="Offline campus route map from ASU Gate to Shafa Badran"
       >
         <Rect x="0" y="0" width="340" height="204" rx="18" fill={colors.map} />
@@ -59,17 +68,15 @@ export function CampusMap({
             <SvgText x="282" y="161" fill={colors.mapLabel} fontSize="9" fontWeight="700">{reverse ? (arabic ? 'البداية' : 'START') : (arabic ? 'الوصول' : 'END')}</SvgText>
           </G>
 
-          {brokenScooterIds.includes('A') ? null : (
-            <G onPress={() => onScooterPress('A')}>
-              <Circle cx="147" cy="90" r="23" fill="transparent" />
+          {brokenScooterIds.includes('A') || reservedScooterIds.includes('A') ? null : (
+            <G>
               <Circle cx="147" cy="90" r="15" fill={colors.white} stroke={colors.warning} strokeWidth="2" />
               <SvgText x="143.5" y="94" fill={colors.deepPurple} fontSize="10" fontWeight="700">A</SvgText>
               <Circle cx="159" cy="77" r="4" fill={colors.warning} />
             </G>
           )}
-          {brokenScooterIds.includes('B') ? null : (
-            <G onPress={() => onScooterPress('B')}>
-              <Circle cx="191" cy="120" r="23" fill="transparent" />
+          {brokenScooterIds.includes('B') || reservedScooterIds.includes('B') ? null : (
+            <G>
               <Circle cx="191" cy="120" r="15" fill={colors.lime} stroke={colors.deepPurple} strokeWidth="2" />
               <SvgText x="187.5" y="124" fill={colors.deepPurple} fontSize="10" fontWeight="700">B</SvgText>
             </G>
@@ -84,6 +91,38 @@ export function CampusMap({
           </G>
         </G>
       </Svg>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={arabic ? 'تعيين بوابة ASU كنقطة الانطلاق' : 'Set ASU Gate as pickup'}
+        testID="map-pickup-marker"
+        style={[styles.mapTouchTarget, markerPosition(40, 44)]}
+        onPress={() => onEndpointPress('start')}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={arabic ? 'تعيين شفا بدران كنقطة الانطلاق' : 'Set Shafa Badran as pickup'}
+        testID="map-destination-marker"
+        style={[styles.mapTouchTarget, markerPosition(318, 139)]}
+        onPress={() => onEndpointPress('end')}
+      />
+      {!brokenScooterIds.includes('A') && !reservedScooterIds.includes('A') ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open scooter A passport"
+          testID="map-scooter-a"
+          style={[styles.mapTouchTarget, markerPosition(147, 90)]}
+          onPress={() => onScooterPress('A')}
+        />
+      ) : null}
+      {!brokenScooterIds.includes('B') && !reservedScooterIds.includes('B') ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open scooter B passport"
+          testID="map-scooter-b"
+          style={[styles.mapTouchTarget, markerPosition(191, 120)]}
+          onPress={() => onScooterPress('B')}
+        />
+      ) : null}
       <View style={styles.zoomControls}>
         <Pressable accessibilityRole="button" accessibilityLabel="Zoom in map" testID="map-zoom-in" style={[styles.zoomButton, { backgroundColor: colors.white }]} onPress={() => setZoom((value) => Math.min(1.4, Number((value + 0.1).toFixed(1))))}>
           <View style={[styles.zoomSymbol, { borderColor: colors.borderPurple }]}><View style={[styles.plusHorizontal, { backgroundColor: colors.deepPurple }]} /><View style={[styles.plusVertical, { backgroundColor: colors.deepPurple }]} /></View>
@@ -101,15 +140,26 @@ export function CampusMap({
 
 const styles = StyleSheet.create({
   container: {
+    ...(Platform.OS === 'web' ? {} : { direction: 'ltr' as const }),
     borderRadius: 18,
     overflow: 'hidden',
     position: 'relative',
   },
   zoomControls: {
     position: 'absolute',
+    flexDirection: 'row',
     right: 10,
     top: 10,
     gap: 7,
+  },
+  mapTouchTarget: {
+    position: 'absolute',
+    width: 42,
+    height: 42,
+    marginLeft: -21,
+    marginTop: -21,
+    borderRadius: 21,
+    backgroundColor: 'transparent',
   },
   zoomButton: {
     width: 44,

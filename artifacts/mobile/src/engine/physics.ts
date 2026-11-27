@@ -15,6 +15,7 @@ export interface ScooterProfile {
   name: string;
   tier: string;
   motorW: number;
+  specificationsVerified: boolean;
   stateOfHealth: number;
   stateOfCharge: number;
   dryGradeCapPct: number;
@@ -69,6 +70,7 @@ export const SCOOTERS: ScooterProfile[] = [
     name: 'Standard 350W',
     tier: 'City',
     motorW: 350,
+    specificationsVerified: true,
     stateOfHealth: 0.9,
     stateOfCharge: 0.55,
     dryGradeCapPct: 6,
@@ -84,6 +86,7 @@ export const SCOOTERS: ScooterProfile[] = [
     name: 'Pro 600W',
     tier: 'Guardian',
     motorW: 600,
+    specificationsVerified: true,
     stateOfHealth: 0.8,
     stateOfCharge: 0.48,
     dryGradeCapPct: 10,
@@ -130,7 +133,7 @@ export function assessScooter(
   const availableEnergyWh = usableEnergyWh * scooter.stateOfCharge;
   const reserveEnergyWh = usableEnergyWh * RESERVE_FRACTION;
   const tripEnergyWh = calculateTripEnergyWh(riderWeightKg, route);
-  const remainingEnergyWh = Math.max(0, availableEnergyWh - tripEnergyWh);
+  const remainingEnergyWh = availableEnergyWh - tripEnergyWh;
   const effectiveGradeCapPct =
     weather === 'wet' ? scooter.wetGradeCapPct : scooter.dryGradeCapPct;
   // Model a controlled 10 km/h uphill speed. Power and stored energy are
@@ -164,8 +167,10 @@ export function assessScooter(
     },
     {
       name: 'Peak motor power',
-      passed: scooter.motorW >= peakPowerW,
-      detail: `${Math.round(peakPowerW)} W required / ${scooter.motorW} W`,
+      passed: scooter.specificationsVerified && scooter.motorW >= peakPowerW,
+      detail: scooter.specificationsVerified
+        ? `${Math.round(peakPowerW)} W required / ${scooter.motorW} W · modeled at 10 km/h`
+        : 'Required motor specifications are unverified',
     },
     {
       name: 'Thermal + brakes',
