@@ -70,3 +70,17 @@ mtime_ms = 1795816461858
 storage_uri = "gcs://replit-rams-assets-pike/rams/assets/repl:8d145626-ecbd-41a8-88f1-862b0b940687/e4bfecd7-e677-4a88-bd54-73807f59b249/632b49ab-08a3-439b-ba1e-199ab1c2f28a"
 storage_version_token = "1795816478262759"
 content_type = "application/octet-stream"
+
+[[outputs]]
+id = "x96S2z7ySxSvLd8gLxbvR"
+uri = "file://.local/outputs/JEENY-TERRAINFIT---Competition-Pitch.pdf"
+type = "pdf"
+title = "JEENY TERRAINFIT — Competition Pitch.pdf"
+logical_id = "930db303-fc0d-4d8e-93b7-703708f0b182"
+
+[[outputs]]
+id = "r3OEvQXFxEBqY90UI19eW"
+uri = "file://.local/outputs/JEENY-TERRAINFIT---Competition-Pitch.pptx"
+type = "slides"
+title = "JEENY TERRAINFIT — Competition Pitch.pptx"
+logical_id = "a0733bac-594f-43d9-a96f-2434c8098f29"
