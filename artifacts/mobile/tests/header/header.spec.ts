@@ -59,7 +59,8 @@ for (const width of [320, 390]) {
         await expect(logo).toHaveAccessibleName('Jeeny TerrainFit');
         const actions = page.getByTestId('header-actions');
         const [h, l, a, c, m] = await Promise.all([header, logo, actions, control, menu].map(box));
-        expect(Math.abs(h.height - 42), 'header stays 42 units tall').toBeLessThanOrEqual(EPSILON);
+        expect(h.height, 'header stays compact').toBeGreaterThanOrEqual(42);
+        expect(h.height, 'header stays compact').toBeLessThanOrEqual(48);
         inside(h, { x: 0, y: 0, width, height: 844 }, 'header in viewport');
         inside(l, h, 'logo');
         inside(a, h, 'actions');

@@ -12,7 +12,7 @@ import { fleetMarkerLabels } from './fleetMarkers';
 import { terrainSegments, type TerrainProfile } from '@/src/engine/terrain';
 import {
   exceedsSlop, fitViewport, fromUnit, lerpViewport, panBy, pinchStep, rasterZoom, tileGrid, toUnit, touchSummary, unitAt,
-  resizeViewport, wheelZoom, worldSize, zoomAround, type Pt, type Size, type TouchSummary, type Viewport,
+  resizeBoundedViewport, wheelZoom, worldSize, zoomAround, type Pt, type Size, type TouchSummary, type Viewport,
 } from './mapGestures';
 
 const DEFAULT_ZOOM = 15;
@@ -53,8 +53,6 @@ interface CampusMapProps {
   arabic: boolean;
   disabled: boolean;
   height?: number;
-  /** Keep the toolbar in place while the inline surface animates. */
-  compactHeight?: number;
   onInteraction?: () => void;
   labels: { setPickup: string; setDest: string; tilesOffline: string; demoPath: string; stations: string; close: string; outside: string; recenter: string };
   onScooterPress: (id: string) => void;
@@ -68,6 +66,8 @@ interface CampusMapProps {
   onBeginPick?: (mode: Mode) => void;
   parkingZones?: MapParkingZone[];
   parkingDestination?: MapCoordinate;
+  /** Quieter, unselected alternate route geometry (existing planner output only). */
+  alternateGeometry?: MapCoordinate[];
 }
 
 type Draft =
@@ -77,7 +77,7 @@ type Callout = { kind: 'station'; id: PlaceId } | { kind: 'parking'; id: string 
 
 const T = {
   en: {
-    map: 'Campus map', mapHint: 'Campus map. Use two fingers to pan or pinch to zoom. Swipe with one finger to scroll the page.',
+    map: 'Campus map', mapHint: 'Campus map. Drag with one finger to pan. Pinch with two fingers to zoom.',
     full: 'Open full screen map', zoomIn: 'Zoom in', zoomOut: 'Zoom out', scooter: 'Scooter', station: 'Demo station',
     pickupDraft: 'Pickup draft', destDraft: 'Destination draft', confirm: 'Confirm', cancel: 'Cancel', reselect: 'Reselect',
     tapPickup: 'Tap the map or a station to set pickup', tapDest: 'Tap the map or a station to set destination',
@@ -88,10 +88,10 @@ const T = {
     away: (m: number) => `~${m} m from your destination`, parkingDest: 'Parking destination', useZone: 'Choose as destination',
     reselectPin: (m: Mode): string => (m === 'pickup' ? 'Pickup pin, tap to reselect' : 'Destination pin, tap to reselect'),
     status: { open: 'Open', available: 'Available', 'nearly-full': 'Nearly full', busy: 'Busy', limited: 'Limited', full: 'Full', closed: 'Closed' } as Record<string, string>,
-    you: 'Your scooter (simulated)', used: ', used and left here', keyHelp: 'Arrow keys pan, plus and minus zoom, Enter chooses the centre',
+    you: 'Your scooter (simulated)', legendDemo: 'Demo:', legendStations: 'Stations', legendScooters: 'Scooters', legendParking: 'Parking', passport: 'Open passport', used: ', used and left here', keyHelp: 'Arrow keys pan, plus and minus zoom, Enter chooses the centre',
   },
   ar: {
-    map: 'خريطة الحرم الجامعي', mapHint: 'خريطة الحرم الجامعي. استخدم إصبعين للتنقل والتكبير، وإصبعاً واحداً لتمرير الصفحة.',
+    map: 'خريطة الحرم الجامعي', mapHint: 'خريطة الحرم الجامعي. اسحب بإصبع واحد للتنقل واستخدم إصبعين للتكبير.',
     full: 'فتح الخريطة بملء الشاشة', zoomIn: 'تكبير', zoomOut: 'تصغير', scooter: 'سكوتر', station: 'محطة تجريبية',
     pickupDraft: 'مسودة نقطة الانطلاق', destDraft: 'مسودة الوجهة', confirm: 'تأكيد', cancel: 'إلغاء', reselect: 'إعادة الاختيار',
     tapPickup: 'اضغط على الخريطة أو محطة لتحديد نقطة الانطلاق', tapDest: 'اضغط على الخريطة أو محطة لتحديد الوجهة',
@@ -102,7 +102,7 @@ const T = {
     away: (m: number) => `~${m} م من وجهتك`, parkingDest: 'موقف الوجهة', useZone: 'اختيار كوجهة',
     reselectPin: (m: Mode): string => (m === 'pickup' ? 'دبوس الانطلاق، اضغط لإعادة الاختيار' : 'دبوس الوجهة، اضغط لإعادة الاختيار'),
     status: { open: 'متاح', available: 'متاح', 'nearly-full': 'شبه ممتلئ', busy: 'مزدحم', limited: 'محدود', full: 'ممتلئ', closed: 'مغلق' } as Record<string, string>,
-    you: 'سكوترك (محاكاة)', used: '، استُخدم وتُرك هنا', keyHelp: 'الأسهم للتنقل، الزائد والناقص للتكبير، Enter لاختيار المنتصف',
+    you: 'سكوترك (محاكاة)', legendDemo: 'محاكاة:', legendStations: 'محطات', legendScooters: 'سكوترات', legendParking: 'مواقف', passport: 'فتح الجواز', used: '، استُخدم وتُرك هنا', keyHelp: 'الأسهم للتنقل، الزائد والناقص للتكبير، Enter لاختيار المنتصف',
   },
 };
 type Strings = typeof T.en;
@@ -153,24 +153,6 @@ export function CampusMap(props: CampusMapProps) {
   geometryRef.current = geometry;
   const activeMode: PickMode = draft?.mode ?? pickMode ?? localPick;
   const interactionRoot = useRef<ViewRef>(null);
-  const interactionRef = useRef(props.onInteraction);
-  interactionRef.current = props.onInteraction;
-  useEffect(() => {
-    if (!WEB) return;
-    const node = interactionRoot.current as unknown as HTMLElement | null;
-    if (!node) return;
-    // RN Web filters pointer/click capture props; attach to the real DOM host.
-    const down = (ev: PointerEvent) => {
-      // Toolbar/draft controls sit below the map. Expand on their activation,
-      // not down, or the growing map would move them away before release.
-      const target = ev.target as HTMLElement | null;
-      if (target?.closest('[data-testid="campus-map"]') && (ev.pointerType !== 'mouse' || ev.button === 0)) interactionRef.current?.();
-    };
-    const click = () => interactionRef.current?.();
-    node.addEventListener('pointerdown', down, true);
-    node.addEventListener('click', click, true);
-    return () => { node.removeEventListener('pointerdown', down, true); node.removeEventListener('click', click, true); };
-  }, []);
 
   const stopAnim = () => { if (raf.current != null) cancelAnimationFrame(raf.current); raf.current = null; cameraAnimation.current = null; };
   const commit = (v: Viewport) => { viewRef.current = v; setView(v); };
@@ -233,11 +215,11 @@ export function CampusMap(props: CampusMapProps) {
   const ctx: Ctx = {
     ...props, height, s, view, viewRef, commit, animateTo, stopAnim, failed, callout, setCallout, draft, activeMode, confirmPending,
     resize: (before, after) => {
-      if (cameraAnimation.current) {
-        cameraAnimation.current.from = resizeViewport(cameraAnimation.current.from, before, after);
-        cameraAnimation.current.target = resizeViewport(cameraAnimation.current.target, before, after);
-      }
-      commit(resizeViewport(viewRef.current, before, after));
+      // Content can settle through several heights during hydration/mode changes.
+      // Fit actual geometry instead of repeatedly scaling an intermediate view,
+      // which could crop endpoints or progressively zoom out on every toggle.
+      stopAnim();
+      commit(fitTarget(after) ?? resizeBoundedViewport(viewRef.current, before, after));
     },
     markGesture: () => { props.onInteraction?.(); gesturing.current = true; stopAnim(); },
     endGesture: () => { gesturing.current = false; suppressUntil.current = Date.now() + 320; },
@@ -332,8 +314,7 @@ export function CampusMap(props: CampusMapProps) {
       } as object : {})}
     >
       <Surface ctx={ctx} fullscreen={false} height={height} />
-      {(props.compactHeight ?? height) < 160 ? <CompactToolbar ctx={ctx} size={inlineSize.current} /> : null}
-      {activeMode ? <DraftPanel ctx={ctx} inline /> : null}
+      {activeMode ? <DraftPanel ctx={ctx} /> : null}
       <Modal visible={full} animationType="fade" onRequestClose={ctx.closeFull} statusBarTranslucent supportedOrientations={['portrait', 'landscape']}>
         <FullscreenShell ctx={ctx} rootRef={modalRoot} closeRef={closeBtn} closeLabel={labels.close} />
       </Modal>
@@ -384,15 +365,15 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   const origin = useRef<Pt>({ x: 0, y: 0 });
   const measure = () => hostRef.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
 
-  // Inline touch maps only own two-finger gestures; one finger belongs to the page.
+  // The bounded surface owns one-finger pan and two-finger pinch.
   const nativeG = useRef<{ n: number; last: TouchSummary } | null>(null);
   const singleDown = useRef<Pt | null>(null);
   const singleMoved = useRef(false);
   const pan = useRef(PanResponder.create({
     onStartShouldSetPanResponder: (e) => e.nativeEvent.touches.length > 1,
     onStartShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length > 1,
-    onMoveShouldSetPanResponder: (_e, g) => g.numberActiveTouches > 1 || (fullscreen && exceedsSlop(g.dx, g.dy)),
-    onMoveShouldSetPanResponderCapture: (_e, g) => g.numberActiveTouches > 1 || (fullscreen && exceedsSlop(g.dx, g.dy)),
+    onMoveShouldSetPanResponder: (_e, g) => g.numberActiveTouches > 1 || exceedsSlop(g.dx, g.dy),
+    onMoveShouldSetPanResponderCapture: (_e, g) => g.numberActiveTouches > 1 || exceedsSlop(g.dx, g.dy),
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: (e) => {
       const p = touchPts(e, origin.current);
@@ -405,7 +386,6 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       if (!g || !p.length) return;
       const sum = touchSummary(p);
       if (p.length !== g.n) { g.n = p.length; g.last = sum; return; }
-      if (p.length < 2 && !fullscreen) return;
       ctxRef.current.commit(pinchStep(ctxRef.current.viewRef.current, sizeRef.current, g.last, sum));
       g.last = sum;
     },
@@ -526,10 +506,10 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
         if (pts.length > 1 && pts.length === touch.n) ctxRef.current.commit(pinchStep(ctxRef.current.viewRef.current, sizeRef.current, touch.last, sum));
         touch.last = sum; touch.n = pts.length;
       } else if (exceedsSlop(sum.x - touch.down.x, sum.y - touch.down.y)) {
-        // Inline: leave browser scrolling intact. Explicit fullscreen: pan.
-        if (fullscreen) {
+        // Both inline and fullscreen maps pan without moving the rider layout.
+        {
           ev.preventDefault();
-          if (touch.moved) ctxRef.current.commit(panBy(ctxRef.current.viewRef.current, sum.x - touch.last.x, sum.y - touch.last.y));
+          ctxRef.current.commit(panBy(ctxRef.current.viewRef.current, sum.x - touch.last.x, sum.y - touch.last.y));
         }
         touch.moved = true;
         ctxRef.current.markGesture();
@@ -564,8 +544,8 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   const onLayout = (e: LayoutChangeEvent) => {
     const next = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
     const prev = sizeRef.current;
-    // Reveal extra geography below, not a shift of the world under the finger.
-    // Preserve the top-left world point and gesture baselines, never refit.
+    // A mode change reallocates height, not an interaction. Refit the route to
+    // that bounded surface; panning itself never changes the surface dimensions.
     if (prev.w && prev.h && (prev.w !== next.w || prev.h !== next.h)) {
       ctxRef.current.resize(prev, next);
     }
@@ -610,7 +590,11 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   const outside = !inCoverage(centerGeo);
   const rtl = arabic;
   const textDir = { textAlign: rtl ? 'right' : 'left', writingDirection: rtl ? 'rtl' : 'ltr' } as const;
-  const compact = !fullscreen && (ctx.compactHeight ?? height ?? 999) < 160;
+  const compact = false as boolean;
+  const rowControls = !fullscreen && (height ?? 999) < 240;
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const altPts = (ctx.alternateGeometry ?? []).map(toScreen).map((p) => `${p.x},${p.y}`).join(' ');
+  const routePts = route.map((p) => `${p.x},${p.y}`).join(' ');
 
   const backgroundTap = (e: GestureResponderEvent) => {
     if (ctx.guard()) return;
@@ -643,7 +627,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       ref={hostRef}
       {...(WEB ? ({ dir: 'ltr', role: 'application', focusable: true, accessibilityHint: s.keyHelp } as object) : {})}
       style={[styles.container, fullscreen ? styles.flex : { height }, { backgroundColor: c.mapBase, borderColor: activeMode ? c.magenta : c.border },
-        WEB ? ({ userSelect: 'none', touchAction: fullscreen ? 'none' : 'pan-y', overflowAnchor: 'none', outlineColor: c.purple } as object) : { direction: 'ltr' }]}
+        WEB ? ({ userSelect: 'none', touchAction: 'none', overflowAnchor: 'none', outlineColor: c.purple } as object) : { direction: 'ltr' }]}
       onLayout={onLayout}
       accessibilityLabel={s.mapHint}
       testID={fullscreen ? 'campus-map-fullscreen' : 'campus-map'}
@@ -686,9 +670,12 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
             x={zn.cu.x * W + tx - 18} y={zn.cu.y * W + ty + 16}
             fill={zoneColor(zn.zone.status, c)} fontWeight="800" fontSize={12}>{zn.letter}</SvgText>) : null}
           <Polyline points={ctx.walkingGeometry.map(toScreen).map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={c.slateSoft} strokeWidth={4} strokeDasharray="5 5" />
+          {altPts ? <Polyline testID="map-alternate-route" points={altPts} fill="none" stroke={c.slateSoft} strokeOpacity={0.45} strokeWidth={4} strokeDasharray="2 6" strokeLinecap="round" strokeLinejoin="round" /> : null}
+          {routePts ? <Polyline points={routePts} fill="none" stroke={c.slate} strokeOpacity={0.55} strokeWidth={10} strokeLinecap="round" strokeLinejoin="round" /> : null}
+          {routePts ? <Polyline points={routePts} fill="none" stroke={c.white} strokeWidth={7.5} strokeLinecap="round" strokeLinejoin="round" /> : null}
           <G transform={vecTransform}>
-            {projectedSegments.map((sg, i) => <Polyline key={`o-${i}`} points={sg.points} fill="none" stroke={c.slate} strokeWidth={10 / vScale} strokeLinecap="round" strokeLinejoin="round" />)}
-            {projectedSegments.map((sg, i) => <Polyline key={`h-${i}`} points={sg.points} fill="none" stroke={c.white} strokeWidth={8 / vScale} strokeLinecap="round" strokeLinejoin="round" />)}
+            {projectedSegments.map((sg, i) => <Polyline key={`o-${i}`} points={sg.points} fill="none" stroke={c.slate} strokeOpacity={0} strokeWidth={10 / vScale} strokeLinecap="round" strokeLinejoin="round" />)}
+            {projectedSegments.map((sg, i) => <Polyline key={`h-${i}`} points={sg.points} fill="none" stroke={c.white} strokeOpacity={0} strokeWidth={8 / vScale} strokeLinecap="round" strokeLinejoin="round" />)}
             {projectedSegments.map((sg, i) => <Polyline key={`t-${i}`} points={sg.points} fill="none" stroke={sg.color} strokeWidth={5 / vScale} strokeLinecap="round" strokeLinejoin="round" />)}
           </G>
           {route.length ? <Circle cx={route[0].x} cy={route[0].y} r={5} fill={c.success} stroke={c.white} strokeWidth={2} /> : null}
@@ -808,16 +795,29 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
             accessibilityRole="button"
             accessibilityLabel={`${s.scooter} ${sc.id}${sc.lastUsed ? s.used : ''}`}
             testID={`map-scooter-${sc.id.toLowerCase()}`}
-            onPress={guarded(() => ctx.onScooterPress(sc.id))}
-            hitSlop={8}
-            style={[styles.scooter, { left: p.x - 16, top: p.y - 14, backgroundColor: c.magenta }]}
+            accessibilityState={{ expanded: revealed === sc.id }}
+            onPress={guarded(() => { if (revealed === sc.id) ctx.onScooterPress(sc.id); else setRevealed(sc.id); })}
+            hitSlop={11}
+            style={[styles.scooter, { left: p.x - 11, top: p.y - 11, backgroundColor: c.magenta, borderColor: revealed === sc.id ? c.purple : c.white }]}
           >
-            <Bike size={14} color={c.white} />
-            <Text style={styles.scooterId}>{sc.id}</Text>
+            <Bike size={12} color={c.white} />
             {sc.lastUsed ? <View style={[styles.lastDot, { backgroundColor: c.purple, borderColor: c.white }]} /> : null}
           </Pressable>
         );
       }) : null}
+
+      {size.w && revealed ? (() => {
+        const sc = scooterLabels.find((m) => m.id === revealed);
+        if (!sc) return null;
+        return (
+          <Pressable accessibilityRole="button" accessibilityLabel={`${s.passport} ${sc.id}`} testID="map-scooter-callout" hitSlop={6}
+            onPress={guarded(() => { setRevealed(null); ctx.onScooterPress(sc.id); })}
+            style={[styles.scooterTag, { left: Math.max(4, Math.min(size.w - 76, sc.label.x - 36)), top: Math.max(4, sc.label.y - 40), backgroundColor: c.slate }]}>
+            <Text testID={`map-scooter-id-${sc.id.toLowerCase()}`} style={styles.scooterId}>{sc.id}</Text>
+            <Text style={[styles.scooterId, { opacity: 0.75 }]}>{'›'}</Text>
+          </Pressable>
+        );
+      })() : null}
 
       {size.w && ctx.movingScooterId && ctx.movingScooterPoint ? (
         <View pointerEvents="box-none" style={[styles.layer, { transform: [{ translateX: tx }, { translateY: ty }] }]}>
@@ -880,68 +880,34 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
         );
       })() : null}
 
-      {!compact ? <View style={styles.controls}>
-        <MapButton compact={compact} label={s.zoomIn} testID="map-zoom-in" onPress={() => { const v = ctx.viewRef.current; ctx.animateTo(zoomAround(v, size, size.w / 2, size.h / 2, Math.floor(v.zoom + 1.0001))); }}><Plus size={17} color={c.slate} /></MapButton>
-        <MapButton compact={compact} label={s.zoomOut} testID="map-zoom-out" onPress={() => { const v = ctx.viewRef.current; ctx.animateTo(zoomAround(v, size, size.w / 2, size.h / 2, Math.ceil(v.zoom - 1.0001))); }}><Minus size={17} color={c.slate} /></MapButton>
-        <MapButton compact={compact} label={labels.recenter} testID="map-recenter" onPress={ctx.recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
-        {!fullscreen ? <MapButton compact={compact} label={s.full} testID="map-fullscreen" onPress={ctx.openFull}><Maximize2 size={15} color={c.slate} /></MapButton> : null}
+      {!compact ? <View style={[styles.controls, rowControls && { flexDirection: 'row' }]}>
+        <MapButton compact={rowControls} label={s.zoomIn} testID="map-zoom-in" onPress={() => { const v = ctx.viewRef.current; ctx.animateTo(zoomAround(v, size, size.w / 2, size.h / 2, Math.floor(v.zoom + 1.0001))); }}><Plus size={17} color={c.slate} /></MapButton>
+        <MapButton compact={rowControls} label={s.zoomOut} testID="map-zoom-out" onPress={() => { const v = ctx.viewRef.current; ctx.animateTo(zoomAround(v, size, size.w / 2, size.h / 2, Math.ceil(v.zoom - 1.0001))); }}><Minus size={17} color={c.slate} /></MapButton>
+        <MapButton compact={rowControls} label={labels.recenter} testID="map-recenter" onPress={ctx.recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
+        {!fullscreen ? <MapButton compact={rowControls} label={s.full} testID="map-fullscreen" onPress={ctx.openFull}><Maximize2 size={15} color={c.slate} /></MapButton> : null}
       </View> : null}
 
       {callout || activeMode ? null : outside ? (
-        <Pressable accessibilityRole="button" testID="map-outside-area" onPress={ctx.recenter} style={[styles.offline, { backgroundColor: c.card }]}>
+        <Pressable accessibilityRole="button" testID="map-outside-area" onPress={ctx.recenter} style={[styles.offline, rowControls && { top: 54, right: 8 }, { backgroundColor: c.card }]}>
           <Compass size={12} color={c.magenta} />
           <Text style={[styles.offlineText, { color: c.slate }]} numberOfLines={2}>{labels.outside} · {labels.recenter}</Text>
         </Pressable>
       ) : anyFailed ? (
-        <View style={[styles.offline, { backgroundColor: c.card }]}>
+        <View style={[styles.offline, rowControls && { top: 54, right: 8 }, { backgroundColor: c.card }]}>
           <WifiOff size={12} color={c.warning} />
           <Text style={[styles.offlineText, { color: c.slateSoft }]} numberOfLines={1}>{labels.tilesOffline}</Text>
         </View>
-      ) : compact && activeMode ? null : (
-        <View pointerEvents="none" style={[styles.legend, { maxWidth: compact ? '65%' : '78%', backgroundColor: 'rgba(255,255,255,0.9)', flexDirection: rtl ? 'row-reverse' : 'row' }]}>
-          <View style={[styles.legendStation, { borderColor: c.purple }]} />
-          <Text style={[styles.legendText, { color: c.slateSoft }]}>{labels.stations}</Text>
-          <View style={[styles.legendScooter, { backgroundColor: c.magenta }]} />
-          <Text style={[styles.legendText, { color: c.slateSoft }]}>{rtl ? 'أسطول محاكى' : 'Demo fleet'}</Text>
-          {zones.length ? (
-            <>
-              <View style={[styles.legendZone, { borderColor: c.success, backgroundColor: c.successSoft }]} />
-              <Text style={[styles.legendText, { color: c.slateSoft }]}>{s.parking} ({s.simulated})</Text>
-            </>
-          ) : null}
+      ) : null}
+      {activeMode ? null : (
+        <View pointerEvents="none" testID="map-demo-legend" style={[styles.legend, { backgroundColor: 'rgba(255,255,255,0.94)' }]}>
+          <Text numberOfLines={1} style={[styles.legendText, { color: c.slate, writingDirection: arabic ? 'rtl' : 'ltr' }]}>{`${s.legendDemo} ${s.legendStations} · ${s.legendScooters} · ${s.legendParking}`}</Text>
         </View>
       )}
 
       {activeMode && fullscreen ? <DraftPanel ctx={ctx} /> : null}
-      <Text pointerEvents="none" numberOfLines={1} style={[styles.attribution, { color: c.slateSoft, writingDirection: 'ltr' }]}>© OpenStreetMap contributors</Text>
+      <Text pointerEvents="none" numberOfLines={1} style={[styles.attribution, { color: c.slateSoft, writingDirection: 'ltr' }]}>© OpenStreetMap</Text>
     </View>
   );
-}
-
-/** Keep the small map's markers and controls in separate hit areas, even in RTL. */
-function CompactToolbar({ ctx, size }: { ctx: Ctx; size: Size }) {
-  const c = useColors();
-  const zoom = (delta: number) => {
-    const v = ctx.viewRef.current;
-    ctx.animateTo(zoomAround(v, size, size.w / 2, size.h / 2, v.zoom + delta));
-  };
-  return <View style={{ flexDirection: ctx.arabic ? 'row-reverse' : 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginTop: 4 }}>
-    <View style={{ flexDirection: 'row', gap: 4 }}>
-      {[...(ctx.parkingZones ?? [])].sort((a, b) => a.id.localeCompare(b.id)).map((z) => <Pressable key={z.id} testID={`map-parking-${z.label?.toLowerCase() ?? z.id.replace('parking-', '').toLowerCase()}`}
-        accessibilityRole="button" accessibilityLabel={`${ctx.s.zone} ${z.label ?? z.id} (${ctx.s.simulated}), ${ctx.s.spaces(z.count, z.capacity)}, ${ctx.s.status[z.status] ?? z.status}`}
-        onPress={() => { ctx.onInteraction?.(); if (!ctx.guard()) ctx.setCallout(ctx.callout?.kind === 'parking' && ctx.callout.id === z.id ? null : { kind: 'parking', id: z.id }); }}
-        style={{ minHeight: 44, minWidth: 44, borderRadius: 10, borderWidth: 1, borderColor: zoneColor(z.status, c), justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, backgroundColor: c.card }}>
-        <Text style={{ fontSize: 12, fontWeight: '800', color: zoneColor(z.status, c) }}>{z.label ?? z.id.replace('parking-', '')}</Text>
-        <Text style={{ fontSize: 10, color: c.slate }}>{z.count}/{z.capacity}</Text>
-      </Pressable>)}
-    </View>
-    <View style={{ flexDirection: 'row', gap: 4 }}>
-      <MapButton compact label={ctx.s.zoomIn} testID="map-zoom-in" onPress={() => zoom(1)}><Plus size={17} color={c.slate} /></MapButton>
-      <MapButton compact label={ctx.s.zoomOut} testID="map-zoom-out" onPress={() => zoom(-1)}><Minus size={17} color={c.slate} /></MapButton>
-      <MapButton compact label={ctx.labels.recenter} testID="map-recenter" onPress={ctx.recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
-      <MapButton compact label={ctx.s.full} testID="map-fullscreen" onPress={ctx.openFull}><Maximize2 size={15} color={c.slate} /></MapButton>
-    </View>
-  </View>;
 }
 
 function DraftPanel({ ctx, inline = false }: { ctx: Ctx; inline?: boolean }) {
@@ -1039,7 +1005,8 @@ const styles = StyleSheet.create({
   pinHead: { width: 28, height: 28, borderRadius: 14, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   draftHead: { borderWidth: 2.5, borderStyle: 'dashed' },
   pinTail: { width: 3, height: 6, borderRadius: 2 },
-  scooter: { position: 'absolute', width: 32, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 1, shadowColor: '#3B0A2A', shadowOpacity: 0.22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
+  scooterTag: { position: 'absolute', zIndex: 15, flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 30, paddingHorizontal: 10, borderRadius: 15 },
+  scooter: { position: 'absolute', width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 1, shadowColor: '#3B0A2A', shadowOpacity: 0.22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
   movingWrap: { position: 'absolute', left: 0, top: 0 },
   moving: { left: -17, top: -34, width: 34, height: 30, borderWidth: 2 },
   scooterId: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
@@ -1070,11 +1037,11 @@ const styles = StyleSheet.create({
   draftBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 44, paddingHorizontal: 9, borderRadius: 9, flexShrink: 1 },
   offline: { position: 'absolute', left: 8, top: 8, right: 52, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 10 },
   offlineText: { fontSize: 11.5, fontWeight: '600', flex: 1 },
-  legend: { position: 'absolute', left: 8, top: 8, maxWidth: '78%', flexWrap: 'wrap', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10 },
-  legendStation: { width: 10, height: 10, borderRadius: 5, borderWidth: 2, backgroundColor: '#FFFFFF' },
-  legendScooter: { width: 10, height: 10, borderRadius: 3, marginLeft: 4 },
-  legendZone: { width: 11, height: 9, borderRadius: 2, borderWidth: 1.5, borderStyle: 'dashed', marginLeft: 4 },
-  legendText: { fontSize: 10.5, fontWeight: '600' },
+  legend: { position: 'absolute', right: 6, bottom: 20, alignItems: 'center', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 },
+  legendStation: { width: 8, height: 8, borderRadius: 4, borderWidth: 2, backgroundColor: '#FFFFFF' },
+  legendScooter: { width: 8, height: 8, borderRadius: 4 },
+  legendZone: { width: 9, height: 8, borderRadius: 2, borderWidth: 1.5, borderStyle: 'dashed' },
+  legendText: { fontSize: 11, fontWeight: '600' },
   attribution: { position: 'absolute', left: 6, bottom: 4, fontSize: 9, backgroundColor: 'rgba(255,255,255,0.82)', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, overflow: 'hidden' },
   fullRoot: { flex: 1, paddingHorizontal: 12, gap: 10 },
   fullHead: { alignItems: 'center', justifyContent: 'space-between', gap: 10 },

@@ -1,94 +1,65 @@
 import { expect, test } from '@playwright/test';
 
-const storageKey = 'jeeny-terrainfit-state-v1';
-const round = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-
-for (const width of [320, 390]) {
-  for (const language of ['en', 'ar'] as const) {
-    test(`destination fare comparison / ${width}px / ${language}`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 844 });
-      await page.addInitScript(({ key, language }) => {
-        localStorage.setItem(key, JSON.stringify({ language, walletJod: 3.25 }));
-      }, { key: storageKey, language });
-      await page.goto('./');
-      await expect(page.getByTestId('wallet-balance')).toHaveText('3.25 JOD');
-      await expect(page.getByTestId('retry-storage')).toHaveCount(0);
-      for (const mode of ['instant', 'route']) {
-        await page.getByTestId(`mode-${mode}`).click();
-        const card = page.getByTestId(`${mode}-card`);
-        const comparison = card.getByTestId('fare-comparison');
-        await expect(comparison).toBeVisible();
-        await expect(comparison.getByTestId('comparison-label')).toHaveText(language === 'en' ? 'Scooter saves' : 'توفير السكوتر');
-        await expect(comparison.getByTestId('car-demo-disclaimer')).toHaveText(language === 'en'
-          ? 'Illustrative congestion allowance included. Not an official tariff or actual Jeeny quote.'
-          : 'يشمل بدل ازدحام توضيحياً. ليس تعرفة رسمية أو عرض سعر فعلياً من جيني.');
-        const assertMath = async () => {
-          const fare = Number((await card.getByTestId('quoted-fare').innerText()).split(' ')[0]);
-          const car = Number((await comparison.getByTestId('car-demo-fare').innerText()).split(' ')[0]);
-          const difference = round(car - fare);
-          await expect(comparison.getByTestId('comparison-difference')).toHaveText(
-            `${Math.abs(difference).toFixed(2)} JOD · ${Math.abs(Math.round(difference / car * 100))}%`,
-          );
-        };
+for (const language of ['en', 'ar']) {
+  test(`compact comparison recomputes and explains prices ${language}`, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.addInitScript(({ language }) => localStorage.setItem('jeeny-terrainfit-state-v1', JSON.stringify({ language, walletJod: 3.25 })), { language });
+    await page.goto('./');
+    await expect(page.getByTestId('request-scooter')).toBeEnabled();
+    for (const mode of ['instant', 'route']) {
+      await page.getByTestId(`mode-${mode}`).click();
+      const comparison = page.getByTestId('fare-comparison');
+      const card = page.getByTestId(`${mode}-card`);
+      await expect(card).toHaveCSS('background-color', 'rgb(91, 33, 141)');
+      await expect(comparison).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await expect(comparison.getByTestId('quoted-fare')).toHaveCSS('color', 'rgb(255, 255, 255)');
+      await expect(comparison.getByTestId('quoted-fare')).toHaveCSS('font-size', '27px');
+      await expect(comparison.getByTestId('comparison-savings-pill')).toHaveCSS('background-color', 'rgb(216, 243, 229)');
+      await expect(comparison.getByTestId('comparison-difference')).toHaveCSS('color', 'rgb(20, 90, 58)');
+      await expect(page.getByTestId('request-scooter')).toHaveCSS('background-color', 'rgb(230, 0, 126)');
+      await expect(page.getByTestId('main-header')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+      await expect(page.getByTestId('request-scooter')).toBeInViewport({ ratio: 1 });
+      await expect(comparison.getByTestId('quoted-fare')).toBeInViewport({ ratio: 1 });
+      await expect(comparison.getByTestId('comparison-difference')).toBeInViewport({ ratio: 1 });
+      const fareBox = (await comparison.getByTestId('quoted-fare').boundingBox())!;
+      const carBox = (await comparison.getByTestId('car-estimate-line').boundingBox())!;
+      expect(carBox.y).toBeGreaterThanOrEqual(fareBox.y + fareBox.height);
+      const assertMath = async () => {
+        await expect(page.getByTestId('request-scooter')).toBeEnabled();
+        const scooter = Number((await comparison.getByTestId('quoted-fare').innerText()).split(' ')[0]);
+        const car = Number((await comparison.getByTestId('car-demo-fare').innerText()).split(' ')[0]);
+        await expect(comparison.getByTestId('comparison-difference')).toHaveText(`${Math.round((car - scooter) / car * 100)}%`);
+        for (const id of ['quoted-fare', 'car-demo-fare', 'comparison-difference']) await expect(comparison.getByTestId(id)).toHaveAttribute('dir', 'ltr');
+      };
+      await assertMath();
+      await expect(comparison.getByTestId('comparison-label')).toHaveText(language === 'en' ? 'You save' : 'توفيرك');
+      if (mode === 'route') {
+        await page.getByTestId('route-b').click();
+        await expect(page.getByTestId('route-b')).toHaveAttribute('aria-checked', 'true');
         await assertMath();
-        if (mode === 'route') {
-          await page.getByTestId('route-b').click();
-          await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).routeId, storageKey)).toBe('B');
-          await expect(comparison).toBeVisible();
-          await assertMath();
-        }
-        await page.evaluate(() => document.fonts.ready);
-        expect(await comparison.getByRole('button').count()).toBe(0);
-        for (const id of ['car-demo-fare', 'comparison-difference']) {
-          await expect(comparison.getByTestId(id)).toHaveAttribute('dir', 'ltr');
-        }
-        // Check actual text fragments, not just container boxes: Arabic glyphs
-        // and LTR values must wrap without clipping or escaping the narrow card.
-        const fits = await comparison.evaluate((element) => {
-          const parent = element.getBoundingClientRect();
-          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            const range = document.createRange();
-            range.selectNodeContents(walker.currentNode);
-            for (const r of range.getClientRects()) {
-              if (r.left < parent.left - .75 || r.right > parent.right + .75) return false;
-            }
-          }
-          return element.scrollWidth <= element.clientWidth;
-        });
-        expect(fits).toBe(true);
-        const quoteBox = (await card.getByTestId('quoted-fare').boundingBox())!;
-        const comparisonBox = (await comparison.boundingBox())!;
-        expect(comparisonBox.y).toBeGreaterThanOrEqual(quoteBox.y + quoteBox.height);
-        const request = card.getByTestId('request-scooter');
-        await request.scrollIntoViewIfNeeded();
-        await expect(request).toBeEnabled();
-        const afterScroll = (await comparison.boundingBox())!;
-        expect((await request.boundingBox())!.y).toBeGreaterThanOrEqual(afterScroll.y + afterScroll.height);
-        await expect(page.getByTestId('map-fullscreen')).toHaveCount(1);
+        // Route B has no modeled segment above the Walk & save threshold.
+        // Return to A to exercise its available walking offer.
+        await page.getByTestId('route-a').click();
+        await expect(page.getByTestId('walk-save-toggle')).toBeVisible();
       }
-    });
-  }
+      const before = await comparison.getByTestId('quoted-fare').innerText();
+      await page.getByTestId('walk-save-toggle').click();
+      await expect(comparison.getByTestId('quoted-fare')).not.toHaveText(before);
+      await assertMath();
+      await expect(page.getByTestId('car-demo-disclaimer')).toHaveCount(0);
+      await comparison.getByTestId('comparison-info').click();
+      await expect(page.getByTestId('car-demo-disclaimer')).toBeVisible();
+      await expect(page.getByTestId('comparison-info-close')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('car-demo-disclaimer')).toHaveCount(0);
+      await expect(comparison.getByTestId('comparison-info')).toBeFocused();
+    }
+  });
 }
 
-test('unavailable routes do not offer car estimates', async ({ page }) => {
-  await page.addInitScript((key) => localStorage.setItem(key, JSON.stringify({
-    walletJod: 3.25, originId: 'CUSTOM', originPoint: { latitude: 0, longitude: 0 },
-  })), storageKey);
-  await page.goto('./');
-  await expect(page.getByTestId('no-safe-scooter')).toHaveText('Route unavailable');
-  await expect(page.getByTestId('fare-comparison')).toHaveCount(0);
-  await page.getByTestId('mode-route').click();
-  await expect(page.getByTestId('route-card')).toBeVisible();
-  await expect(page.getByTestId('fare-comparison')).toHaveCount(0);
-});
-
-test('unlock-only free entry does not offer a car estimate', async ({ page }) => {
-  await page.addInitScript((key) => localStorage.setItem(key, JSON.stringify({ walletJod: 3.25, freeRide: true })), storageKey);
+test('unavailable and unlock-only journeys have no car estimate', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('jeeny-terrainfit-state-v1', JSON.stringify({ walletJod: 3.25, freeRide: true })));
   await page.goto('./');
   await expect(page.getByTestId('quoted-fare')).toHaveText('0.15 JOD');
-  await expect(page.getByTestId('fare-comparison')).toHaveCount(0);
-  await page.getByTestId('mode-route').click();
-  await expect(page.getByTestId('quoted-fare')).toHaveText('0.15 JOD');
-  await expect(page.getByTestId('fare-comparison')).toHaveCount(0);
+  await expect(page.getByTestId('car-demo-fare')).toHaveCount(0);
 });

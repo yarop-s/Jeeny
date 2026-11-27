@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CalendarClock, TriangleAlert, Zap } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
 import { bookingCandidates, useRider } from '@/src/state/RiderContext';
@@ -7,6 +7,7 @@ import type { Booking } from '@/src/state/RiderContext';
 import { formatBookingTime } from '@/src/engine/scheduling';
 import { Button, Num, dirProps, jod, useCopy } from './kit';
 import type { RideModel } from './model';
+import { InfoSheet } from './FareComparison';
 
 /** Shared upcoming-booking card used by Route and My Trips. */
 export function BookingCard({ booking, model, notify }: { booking: Booking; model: RideModel; notify: (m: string) => void }) {
@@ -14,6 +15,8 @@ export function BookingCard({ booking, model, notify }: { booking: Booking; mode
   const { t, ar, align } = useCopy();
   const { state, cancelBooking, startBooking, reassignBooking } = useRider();
   const [working, setWorking] = useState(false);
+  const [details, setDetails] = useState(false);
+  const detailsButton = useRef<React.ComponentRef<typeof View>>(null);
   const candidates = bookingCandidates(state, booking);
   const reservedOk = candidates.some((s) => s.id === booking.reservedScooterId);
   const alternatives = candidates.filter((s) => s.id !== booking.reservedScooterId);
@@ -37,13 +40,19 @@ export function BookingCard({ booking, model, notify }: { booking: Booking; mode
         <Num testID="booking-fare" style={[styles.fare, { color: c.slate }]}>{jod(booking.fareJod)}</Num>
       </View>
       <View style={[styles.facts, { backgroundColor: c.secondary }]}>
-        <Fact label={t('route')} value={booking.routeId === 'A' ? 'Route A' : 'Route B'} />
+        <Fact label={t('route')} value={booking.routeId === 'A' ? t('routeA') : t('routeB')} />
         <Fact label={t('distance')} value={typeof km === 'number' ? `${km.toFixed(2)} km` : '—'} />
         <Fact label={t('assignedUnit')} value={booking.reservedScooterId} />
       </View>
       <Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>{t('prepaidSim')} · {t('demoStart')}</Text>
       {!reservedOk ? (
-        <View style={[styles.warn, { backgroundColor: c.dangerSoft }]} accessibilityRole="alert">
+        <Pressable ref={detailsButton} accessibilityRole="button" accessibilityLabel={t('unitUnavailable')} testID="booking-availability" onPress={() => setDetails(true)} style={[styles.warn, { backgroundColor: c.dangerSoft }]}>
+          <TriangleAlert size={16} color={c.danger} />
+          <Text style={[styles.meta, { color: c.danger, textAlign: align }]}>{t('unitUnavailableShort')}</Text>
+        </Pressable>
+      ) : null}
+      <InfoSheet visible={details} onClose={() => setDetails(false)} returnFocus={detailsButton} title={t('assignedUnit')} closeTestID="booking-availability-close">
+        <ScrollView style={{ maxHeight: 320 }} contentContainerStyle={{ gap: 8 }}>
           <View style={styles.row}>
             <TriangleAlert size={16} color={c.danger} />
             <Text style={[styles.meta, styles.flex, { color: c.danger, textAlign: align }]}>{alternatives.length ? t('unitUnavailable') : t('noAlternatives')}</Text>
@@ -56,7 +65,11 @@ export function BookingCard({ booking, model, notify }: { booking: Booking; mode
                   accessibilityRole="button"
                   testID={`reassign-${s.id}`}
                   disabled={working || model.busy}
-                  onPress={() => void run(() => reassignBooking(booking.id, s.id), t('reassigned'), t('startFailed'))}
+                  onPress={() => void run(async () => {
+                    const ok = await reassignBooking(booking.id, s.id);
+                    if (ok) setDetails(false);
+                    return ok;
+                  }, t('reassigned'), t('startFailed'))}
                   style={[styles.alt, { borderColor: c.purple, backgroundColor: c.card, opacity: working || model.busy ? 0.5 : 1 }]}
                 >
                   <Text style={[styles.altText, { color: c.purple }]}>{t('switchTo')} <Num>{`${s.name} · ${s.id}`}</Num></Text>
@@ -64,8 +77,8 @@ export function BookingCard({ booking, model, notify }: { booking: Booking; mode
               ))}
             </View>
           ) : null}
-        </View>
-      ) : null}
+        </ScrollView>
+      </InfoSheet>
       <View style={styles.row}>
         <Button compact variant="outline" testID="cancel-reservation" label={t('cancelBooking')} disabled={working} onPress={() => void run(() => cancelBooking(booking.id), t('refund'), t('startFailed'))} style={styles.flex} />
         <Button
@@ -105,7 +118,7 @@ const styles = StyleSheet.create({
   fact: { flex: 1, gap: 1 },
   factLabel: { fontSize: 10.5, fontWeight: '600' },
   factValue: { fontSize: 13, fontWeight: '700' },
-  warn: { borderRadius: 14, padding: 10, gap: 8 },
+  warn: { borderRadius: 14, padding: 10, gap: 8, flexDirection: 'row', alignItems: 'center' },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   alt: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, minHeight: 38, justifyContent: 'center' },
   altText: { fontSize: 13, fontWeight: '700' },

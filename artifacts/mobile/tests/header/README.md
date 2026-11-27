@@ -1,73 +1,42 @@
-# Main header layout regression checks
+# Rider Preview regression checks
 
-These tests exercise the actual Expo web screen and `JeenyLogo`, not a
-recreated layout or a snapshot of style constants. No header design is changed.
-
-With the managed mobile preview running:
+Start the managed mobile workflow, then run:
 
 ```sh
 pnpm --filter @workspace/mobile exec playwright install chromium
 pnpm --filter @workspace/mobile run test:header
 ```
 
-The tests use `REPLIT_EXPO_DEV_DOMAIN` automatically. Outside Replit, point
-`HEADER_TEST_BASE_URL` at an already running Expo **web** preview. Missing URLs,
-unavailable previews, and missing browser binaries fail explicitly; nothing is
-silently skipped.
+The suite uses `REPLIT_EXPO_DEV_DOMAIN`, or `HEADER_TEST_BASE_URL` for an already
+running Expo web preview. Browser binaries and their Linux shared libraries must
+both be available. Missing prerequisites fail explicitly.
 
-Eight isolated cases cover 320/390 CSS-pixel widths × English/Arabic × the
-wallet/back-to-ride states. They use the real language menu and My trips
-navigation. Assertions check:
+- `header.spec.ts`: narrow 320/390px headers, wallet and secondary-screen Back
+  control, English/Arabic mirroring, full logo and text bounds.
+- `map-expansion.spec.ts`: the filename is retained for existing callers, but
+  the contract is now **no expansion**. Both modes and languages at 375×667,
+  390×844 and 440×956 (iPhone 16 Pro Max CSS viewport) must show destination,
+  map, legends, comparison and full primary/secondary booking controls together.
+  Controls and gestures cannot resize the map or displace actions; no page or
+  nested vertical scrolling. Explicit fullscreen and scooter ID callouts remain.
+- `terrain-legend.spec.ts`: exactly three translated bands on one row and the
+  exact translated in-map demo legend.
+- `fare-comparison.spec.ts`: same-route scooter/car values, percentage-only
+  arithmetic, route and walking-discount recomputation, isolated LTR values,
+  explanation behind an accessible info action, no car quote for free rides.
+- `rewards.spec.ts`: existing secondary-screen benefits and persistence checks.
+- `booking-details.spec.ts`: an unavailable prepaid unit keeps its main actions
+  visible; alternatives open in a keyboard-accessible sheet, reassignment closes
+  the sheet, and the paid wallet amount stays unchanged.
 
-- The header and logo remain 42 units tall.
-- Header, logo, and controls stay within their containers and viewport.
-- Logo/actions and wallet-or-back/account controls never overlap.
-- Icons and actual text ranges fit inside controls, without hidden overflow.
-- Arabic reverses the row order without mirroring the logo image.
-- The loaded image uses contain fitting on the actual painted surface.
+Screenshots and traces are saved under `generated-artifacts/` (excluded from Git
+and deployment). The suite is registered as the `header-layout` validation.
 
-Failures retain screenshots and Playwright traces under
-`generated-artifacts/header-tests/` (excluded from Git and deployment).
-The suite is registered as the `header-layout` completion validation.
+`test:rider` separately exercises real provider transitions with deterministic
+storage/clock: exact-time scheduling, wallet debits/refunds, pass/walking/flex
+discounts, frozen fares, unequal/equal route summaries, and neutral comparisons.
+`test` covers map math, parking rules, logo and wallet/booking regressions.
 
-`terrain-legend.spec.ts` also covers 320/390 widths in English and Arabic.
-It checks exact Arabic-only content, three circular dots using the unchanged
-terrain colors, consistent right-to-left ordering, one row, and text bounds
-without clipping or horizontal overflow. Run just these four cases with:
-
-```sh
-pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts terrain-legend.spec.ts
-```
-
-This is rendered web-layout protection; it is not an iOS/Android font or
-safe-area certification. No simulator, native build, or production service
-is required.
-
-`fare-comparison.spec.ts` covers the destination comparison in Instant and Route
-at 320/390 widths in English and Arabic: final-fare arithmetic, route selection,
-visible demo disclaimers, isolated LTR amounts, wrapping text, reachable ride
-controls and absence on unavailable routes or unlock-only free entries.
-Run it with:
-
-```sh
-pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts fare-comparison.spec.ts
-```
-
-The rider-flow suite also exercises the shared calculation, loading suppression,
-live pass/walking/fee updates, frozen confirmed quotes, wallet-debit agreement
-and both white/purple component treatments. Web and component checks do not
-certify VoiceOver/TalkBack pronunciation, native Arabic fonts or large text.
-
-`map-expansion.spec.ts` protects inline expansion on the real rider screen:
-320/390 widths in English/Arabic, compact reloads, non-map route changes,
-downward displacement without card shrinking or automatic scrolling, stable
-marker positions, collapse/re-expansion, keyboard input, station confirmation,
-parking controls, active-ride ticks, and the 220 ms animation. A Chromium touch
-context delivers two-finger pan/pinch and one-finger page scrolling through CDP.
-These are web gesture checks, not an iOS/Android device certification.
-
-Run only this coverage with:
-
-```sh
-pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts map-expansion.spec.ts
-```
+These are rendered browser and provider checks, not native-device certification.
+No physical iOS/Android gesture feel, VoiceOver/TalkBack, device safe areas or
+system-large-text certification is implied by CSS viewport coverage.

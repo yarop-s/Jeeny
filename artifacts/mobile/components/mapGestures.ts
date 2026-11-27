@@ -36,6 +36,12 @@ export function resizeViewport(v: Viewport, before: Size, after: Size): Viewport
   const W = worldSize(v.zoom);
   return { ...v, cx: v.cx + (after.w - before.w) / (2 * W), cy: v.cy + (after.h - before.h) / (2 * W) };
 }
+/** Keep the same geographic center and visible context when the bounded map yields space. */
+export function resizeBoundedViewport(v: Viewport, before: Size, after: Size): Viewport {
+  if (!before.w || !before.h || !after.w || !after.h) return v;
+  const ratio = Math.min(after.w, after.h) / Math.min(before.w, before.h);
+  return { ...v, zoom: clampZoom(v.zoom + Math.log2(ratio)) };
+}
 /** Keeps the unit point under (fx, fy) fixed while zooming. */
 export function zoomAround(v: Viewport, s: Size, fx: number, fy: number, next: number): Viewport {
   const zoom = clampZoom(next);

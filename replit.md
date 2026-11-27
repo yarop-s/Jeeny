@@ -49,7 +49,7 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 ## Product
 
 - English-first UI with a saved Arabic toggle and mirrored rider controls.
-- Light mode only, with white/light-gray surfaces, magenta actions, and purple ride cards.
+- Light mode only: white header and existing map palette; solid selected-tab purple booking cards, white prominent fares/names, lavender secondary details/actions, magenta Request action, and soft mint positive-savings pills.
 - Scooter-only Instant/Route matching, measured Route A/B comparison, selected future-time reservations, and read-only My Trips with report submission.
 - Simulated destination/free rides, confirmed flexible-location fees and drop-off changes, smooth map movement, and persisted scooter endpoints.
 - Reports remain pending without authenticated staff confirmation. Rider screens and context expose no incident review, telemetry verification, or maintenance/release controls. FleetOS is not implemented in this workspace; do not claim local reports are synchronized.
@@ -61,6 +61,7 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 - Do not add fleet dashboards or AI X-Ray screens, fake phone frames, or device-status decorations.
 - Keep monetary state changes single-shot and check eligibility again before starting prepaid rides.
 - Keep both main ride modes non-scrolling; move complex confirmations into short secondary steps. Flexible-location amounts and station boundaries are configurable demo assumptions, never official Jeeny policy.
+- The map consumes remaining main-screen height, yielding space to Route's controls. Map interaction never expands the inline surface; single-finger pan and pinch stay inside it. Header and destination remain anchored across modes.
 - Native exports go in `/generated-artifacts/`, excluded from Git and publication.
 - Campus map controls, draft confirmation, editable A/B/C parking fixtures, occupancy rules, and verification limits are documented in `artifacts/mobile/docs/campus-map.md`. Parking is local and simulated; it does not grant staff approval or reinterpret the legacy operator-deficit reward.
 

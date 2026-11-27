@@ -1,23 +1,21 @@
 import React, { memo } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { TERRAIN_COLORS } from '@/src/engine/terrain';
+import { dirProps, useCopy } from './kit';
 
-const ITEMS = [
-  ['gentle', 'طلعة خفيفة'],
-  ['moderate', 'طلعة متوسطة'],
-  ['steep', 'طلعة شديدة'],
-] as const;
+const ITEMS = [['gentle', 'gentleClimb'], ['moderate', 'moderateClimb'], ['steep', 'steepClimb']] as const;
 
-/** Outside the map: never obscures markers, map controls, or attribution. */
+/** Outside the map: exactly three terrain bands on one line, in the active language. */
 export const TerrainLegend = memo(function TerrainLegend() {
   const c = useColors();
+  const { t, ar } = useCopy();
   return (
-    <View {...(Platform.OS === 'web' ? { dir: 'rtl' } as object : {})} testID="terrain-legend" style={[styles.wrap, Platform.OS !== 'web' && { direction: 'rtl' }]}>
-      {ITEMS.map(([band, label]) => (
+    <View {...dirProps(ar)} testID="terrain-legend" style={styles.wrap}>
+      {ITEMS.map(([band, key]) => (
         <View key={band} testID={`terrain-legend-${band}`} style={styles.item}>
           <View testID={`terrain-dot-${band}`} style={[styles.swatch, { backgroundColor: TERRAIN_COLORS[band] }]} />
-          <Text numberOfLines={1} style={[styles.label, { color: c.slate }]}>{label}</Text>
+          <Text numberOfLines={1} style={[styles.label, { color: c.slateSoft, writingDirection: ar ? 'rtl' : 'ltr' }]}>{t(key)}</Text>
         </View>
       ))}
     </View>
@@ -25,9 +23,8 @@ export const TerrainLegend = memo(function TerrainLegend() {
 });
 
 const styles = StyleSheet.create({
-  // Arabic reading order and dot placement stay consistent in both app languages.
-  wrap: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 3, paddingTop: 5, gap: 8 },
-  item: { flexDirection: 'row', alignItems: 'center', flexShrink: 0, gap: 4 },
-  swatch: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
-  label: { fontSize: 12, lineHeight: 20, writingDirection: 'rtl', textAlign: 'right', flexShrink: 0 },
+  wrap: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', height: 22, gap: 14 },
+  item: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: 5 },
+  swatch: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+  label: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
 });

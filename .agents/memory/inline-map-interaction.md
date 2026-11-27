@@ -1,16 +1,16 @@
 ---
-name: Inline rider map interaction
-description: Why rider scrolling overrides older layout constraints and how resizing affects input.
+name: Bounded rider layout
+description: Superseding non-scrolling rider composition and stable map interaction contract.
 ---
 
-The rider main page may scroll; interaction-driven map growth is inline, not an automatically opened fullscreen modal.
+The Instant and Route rider main composition must remain bounded and non-scrolling. The map takes remaining height, with more space in Instant; gestures never expand it or move the booking controls.
 
-**Why:** The user explicitly superseded the earlier fixed, non-scrolling rider-page requirement while preserving secondary screens and the accepted slope legend.
+**Why:** The screen-polish brief explicitly superseded the previously accepted scrolling and interaction-expansion behavior. Destination and full booking action must be visible together at the smallest requested phone size.
 
-**How to apply:** Do not restore the old fixed-height ride-card slot when integrating earlier layout work. Explicit fullscreen controls may remain.
+**How to apply:** Preserve safe areas and readable content without screen scaling, clipping, or nested vertical scrolling. Use existing sheets/modals for complex confirmations. Explicit fullscreen and scrollable secondary screens remain available.
 
-Controls below a growing map must activate before triggering expansion; surface markers may trigger expansion at touch-down only when resize projection keeps them fixed.
+Map gestures and controls must keep their down/up targets stable.
 
-**Why:** Expanding on pointer-down moved the compact parking toolbar away before pointer-up and silently lost its intended action. React Native Web also filters pointer/click capture props even though ordinary pointer and keyboard handlers are forwarded.
+**Why:** Earlier pointer-down expansion moved a parking control before pointer-up and silently lost the intended action.
 
-**How to apply:** Preserve the down/up target, and use real DOM capture listeners where capture is needed on web. Include button-release behavior, not just final expanded height, in regression checks.
+**How to apply:** Keep single-finger pan and pinch inside the map without triggering layout growth. Regress actual completed button actions, not merely pointer-down effects.

@@ -42,10 +42,23 @@ can be selected but cannot bypass the terrain-dependent safety gates.
 ## Map controls
 
 - Drag pans; two-finger pinch and web wheel zoom about their focal point.
+- Instant and Route use one bounded composition, not a page or nested scroll
+  container. The map consumes remaining height after safe areas and compact
+  cards; gestures never expand it. One-finger drag pans on web and native.
+  Secondary screens and confirmation sheets may scroll.
+- The selected route has continuous rounded casing over its existing geometry,
+  with terrain bands above it (unknown remains gray). An available alternate
+  is drawn quietly only from the existing planner's geometry.
+- Scooter markers are compact; a first tap reveals the ID and a second tap or
+  the callout opens its passport. Pickup, destination, stations and parking
+  retain distinct markers.
+- The translated demo legend and attribution occupy separate bottom rows;
+  the external legend contains exactly three translated climb bands.
 - A 6 px drag threshold and post-gesture suppression protect markers and drafts.
   Cancellation also suppresses taps.
 - Buttons retain zoom/recenter and open a full-screen map. Inline and expanded
-  surfaces share normalized viewport, draft, and callout state.
+  surfaces share normalized viewport, draft, and callout state. Fullscreen
+  is explicit, never a consequence of touching the inline map.
 - Web arrow keys pan; plus/minus zoom; Enter/Space or **Choose map centre** offers
   a tap-free point selection alternative. Full-screen focus is trapped and
   restored on close.
@@ -53,7 +66,9 @@ can be selected but cannot bypass the terrain-dependent safety gates.
   rider transition. Cancel does not change saved journey endpoints or prices.
   Save failures keep point drafts available for retry.
 - The first route fits once. Subsequent route changes and simulation ticks do
-  not reset the viewport. Recenter explicitly fits the current route.
+  not reset the viewport. A change in the bounded map's dimensions (for example,
+  switching modes) refits the current geometry to keep endpoints visible.
+  Recenter explicitly fits the current route after manual panning.
 - Raster tile zoom is integral while viewport zoom is fractional. Bundled street
   geometry is projected only when raster zoom changes; terrain segments retain
   their shared geometry/profile cache. Offline raster failures leave streets,
@@ -116,3 +131,26 @@ directions. The remote browser driver's native-key command produced no change,
 even with the correct host focused; actual physical keyboard delivery therefore
 remains unverified. Development Fast Refresh produced context errors during
 coordinated edits; cold-loaded final screens rendered without an error boundary.
+
+### Bounded-screen polish verification
+
+The superseding composition was checked in English and Arabic at 375×667,
+390×844, and 440×956 (the iPhone 16 Pro Max CSS viewport). Both Instant and Route
+keep the destination, map, external legend, comparison and complete booking
+actions in view, without page or nested vertical scrolling. Saved screenshots
+are under `generated-artifacts/rider-<width>-<language>-<mode>.png`.
+
+Rendered regressions cover route selection, discount recomputation, info-dialog
+focus/close, translated legends, compact scooter ID callouts, fullscreen,
+single-finger pan and two-finger pinch with stable booking geometry. Provider
+checks cover neutral/equal comparisons, pass discounts, unequal route summaries,
+exact scheduled times, confirmed totals and single wallet transitions.
+The interactive browser journey also reserved, reloaded, refunded, requested,
+started and completed a simulated ride, with language switching and passport
+access. A focused seeded-browser check verified unavailable-booking alternatives,
+keyboard access, reassignment and unchanged prepaid balance.
+
+These are development-web checks only. Physical-device touch feel, native
+safe areas, VoiceOver/TalkBack and larger system text were not verified.
+App-controlled map labels are translated; place names baked into OpenStreetMap
+raster tiles remain in the source tiles' language.

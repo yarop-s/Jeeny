@@ -89,8 +89,10 @@ function load(relativeFile) {
     if (id === 'react') return React;
     if (id === 'react-native') return {
       Platform: { OS: 'web' }, View: 'View', Text: 'Text', Pressable: 'Pressable',
+      Modal: ({ visible, children }) => visible ? children : null,
       StyleSheet: { create: (styles) => styles },
     };
+    if (id === 'lucide-react-native') return { Info: 'InfoIcon', X: 'CloseIcon' };
     if (id === 'expo-haptics') return {};
     if (id === '@react-native-async-storage/async-storage') {
       return { getItem: async () => null, setItem: async () => {} };
@@ -1541,7 +1543,7 @@ async function finish(harness, feedback) {
     assert.equal(h.model.quote.distanceKm, 0);
     assert.equal(h.model.comparison, null);
   });
-  // Render the actual reusable block in both treatments and languages. No car actions.
+  // Render the real compact block in both languages, including neutral prices.
   const Comparison = load('components/rider/FareComparison.tsx').FareComparison;
   const kit = load('components/rider/kit.tsx');
   const colors = load('constants/colors.ts').default.light;
@@ -1558,27 +1560,28 @@ async function finish(harness, feedback) {
   }
   for (const language of ['en', 'ar']) {
     await h.act('setLanguage', language);
-    for (const onPurple of [false, true]) {
-      check(`comparison renders neutral, savings and higher-cost labels / ${language} / ${onPurple ? 'purple' : 'white'}`, () => {
-        assert.equal(Comparison({ comparison: null, onPurple }), null);
-        for (const [fare, label] of [[.45, 'scooterSaves'], [1.10, 'equalCarPrice'], [1.65, 'scooterCostsMore']]) {
-          const rendered = renderTree(React.createElement(Comparison, { comparison: pricing.compareCarFare(1.2, fare), onPurple }));
+      check(`comparison renders percentage-only savings and neutral higher/equal prices / ${language}`, () => {
+        assert.equal(Comparison({ comparison: null }), null);
+        for (const [fare, label] of [[.45, 'youSave'], [1.10, 'samePrice'], [1.65, 'carCheaper']]) {
+          const rendered = renderTree(React.createElement(Comparison, { comparison: pricing.compareCarFare(1.2, fare), scooterTotal: fare }));
           const all = nodes(rendered);
           const byId = (id) => all.find((node) => node.props?.testID === id);
           assert.equal(byId('comparison-label').props.children[0], kit.COPY[language][label]);
-          assert.equal(byId('car-demo-disclaimer').props.children[0], kit.COPY[language].carDemoNote);
-          assert.equal(all.some((node) => node.type === 'Pressable'), false);
-          for (const id of ['car-demo-fare', 'comparison-difference']) {
+          assert.equal(byId('car-demo-disclaimer'), undefined, 'long explanation hidden until info is opened');
+          const actions = all.filter((node) => node.type === 'Pressable');
+          assert.equal(actions.length, 1, 'only the info button is interactive; no car booking');
+          assert.equal(actions[0].props.testID, 'comparison-info');
+          for (const id of ['quoted-fare', 'car-demo-fare', 'comparison-difference']) {
             const value = byId(id);
             assert.equal(value.props.dir, 'ltr');
             assert.equal(value.props.style[0].writingDirection, 'ltr');
-            assert.equal(value.props.style[1][1].color, onPurple ? colors.white : colors.slate);
           }
+          assert.equal(byId('quoted-fare').props.children.flat(Infinity).join(''), `${fare.toFixed(2)} JOD`);
           assert.equal(byId('comparison-difference').props.children.flat(Infinity).join(''),
-            fare === .45 ? '0.65 JOD · 59%' : fare === 1.10 ? '0.00 JOD · 0%' : '0.55 JOD · 50%');
+            fare === .45 ? '59%' : fare === 1.10 ? '0%' : '50%');
+          assert.equal(byId('comparison-savings-pill').props.style[1].backgroundColor, fare === .45 ? colors.savingsMint : colors.onPurpleSurface);
         }
       });
-    }
   }
   h.destroy();
   console.log(`\n${checks} rider-flow checks passed.`);

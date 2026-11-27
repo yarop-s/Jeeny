@@ -2,12 +2,22 @@
 import test from 'node:test';
 // @ts-ignore node assert types are not in the mobile tsconfig
 import assert from 'node:assert/strict';
-import { fitViewport, fromUnit, pinchStep, rasterZoom, resizeViewport, tileGrid, toUnit, unitAt, wheelZoom, zoomAround, MAX_ZOOM } from './mapGestures';
+import { fitViewport, fromUnit, pinchStep, rasterZoom, resizeBoundedViewport, resizeViewport, tileGrid, toUnit, unitAt, wheelZoom, zoomAround, MAX_ZOOM } from './mapGestures';
 import { fleetMarkerLabels } from './fleetMarkers';
 
 const size = { w: 400, h: 300 };
 const start = { zoom: 15.3, ...toUnit({ latitude: 32.0435, longitude: 35.9012 }) };
 const v = { zoom: start.zoom, cx: start.x, cy: start.y };
+
+test('bounded mode resize preserves center and visible context without cropping', () => {
+  const smaller = { w: size.w, h: size.h / 2 };
+  const compact = resizeBoundedViewport(v, size, smaller);
+  assert.equal(compact.cx, v.cx);
+  assert.equal(compact.cy, v.cy);
+  assert.equal(compact.zoom, v.zoom - 1);
+  assert.deepEqual(resizeBoundedViewport(compact, smaller, size), v);
+  assert.deepEqual(resizeBoundedViewport(v, { w: 0, h: 0 }, size), v);
+});
 
 test('inline resize preserves points under fingers and round-trips without refitting', () => {
   const expanded = { ...size, h: size.h + 120 };

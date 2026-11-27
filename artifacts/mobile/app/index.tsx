@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, AppState, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, Animated, AppState, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, View, } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { LayoutChangeEvent } from 'react-native';
+import { routeOptions } from '@/src/engine/routeOptions';
+import { plannedRoute } from '@/src/state/RiderContext';
 import { ArrowLeft, ArrowRight, ArrowUpDown, Award, ChevronDown, Clock3, Compass, Info, Languages, Map as MapIcon, MapPin, Menu, MessageSquareWarning, Navigation, ShieldCheck, Ticket, Wallet, X, Zap } from 'lucide-react-native';
 import { CampusMap } from '@/components/CampusMap';
 import { TerrainLegend } from '@/components/rider/TerrainLegend';
-import { useMapExpansion } from '@/components/rider/useMapExpansion';
 import { JeenyLogo } from '@/components/JeenyLogo';
 import { useColors } from '@/hooks/useColors';
 import { campusPlace } from '@/src/engine/journey';
@@ -40,7 +42,6 @@ const INSIDE: PlaceId[] = ['LIBRARY', 'SPORTS', 'ENGINEERING'];
 export default function RiderHome() {
   const c = useColors();
   const insets = useSafeAreaInsets();
-  const { height: winH } = useWindowDimensions();
   const { t, ar, align, placeName } = useCopy();
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
@@ -193,12 +194,21 @@ export default function RiderHome() {
     }
   };
 
-  // ---- Responsive compact map; rider content grows in normal scroll flow. ----
+  // ---- Bounded rider composition; only secondary screens may scroll. ----
   const topPad = Platform.OS === 'web' ? Math.max(insets.top, 67) : insets.top;
   const bottomPad = (Platform.OS === 'web' ? 34 : insets.bottom) + 8;
-  const usable = winH - topPad - bottomPad;
-  const mapH = Math.round(Math.min(210, Math.max(128, usable * 0.255 - 50)));
-  const mapExpansion = useMapExpansion(mapH, reducedMotion);
+  // Bounded composition: the map takes whatever height the stacked controls leave.
+  const [mapArea, setMapArea] = useState(0);
+  const onMapArea = (e: LayoutChangeEvent) => { const h = Math.round(e.nativeEvent.layout.height); setMapArea((p) => (Math.abs(p - h) > 1 ? h : p)); };
+  const mapH = Math.max(126, mapArea - 26);
+  const altId = state.routeId === 'A' ? 'B' : 'A';
+  const alternateGeometry = useMemo(() => {
+    if (state.mode !== 'route' || model.busy || model.calculatingRoute || st.freeRide) return [];
+    if (!routeOptions(state).some((o) => o.id === altId && o.available)) return [];
+    const g = plannedRoute(state, altId).geometry;
+    return g.length > 1 ? g : [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.route, state.mode, altId, model.busy, model.calculatingRoute]);
   const Arrow = ar ? ArrowLeft : ArrowRight;
   const BackIcon = ar ? ArrowRight : ArrowLeft;
   const mapPick = pickMode === 'dropoff' ? 'destination' : pickMode;
@@ -220,9 +230,9 @@ export default function RiderHome() {
   return (
     <View style={[styles.root, { backgroundColor: c.background }, Platform.OS !== 'web' && { direction: ar ? 'rtl' : 'ltr' }]}>
       <StatusBar barStyle="dark-content" />
-      <View {...dirProps(ar)} style={[styles.frame, { paddingTop: topPad + 4, paddingBottom: bottomPad, paddingLeft: insets.left + 14, paddingRight: insets.right + 14 }]}>
+      <View {...dirProps(ar)} style={[styles.frame, { paddingTop: topPad, paddingBottom: bottomPad, paddingLeft: insets.left + 14, paddingRight: insets.right + 14 }]}>
         {/* Header: logo · tiny wallet · account menu */}
-        <View testID="main-header" style={styles.header}>
+        <View testID="main-header" style={[styles.header, { backgroundColor: c.card, borderColor: c.border }]}>
           <JeenyLogo />
           <View testID="header-actions" style={styles.headerActions}>
             {screen !== 'main' ? (
@@ -315,7 +325,7 @@ export default function RiderHome() {
             </Pressable>
           </ScrollView>
         ) : (
-          <ScrollView testID="rider-scroll" style={[styles.flex, Platform.OS === 'web' && { overflowAnchor: 'none' } as object]} contentContainerStyle={styles.riderContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          <View testID="rider-main" style={[styles.flex, styles.riderContent]}>
             {/* Where to */}
             <View style={styles.whereWrap}>
               <View style={[styles.where, { backgroundColor: c.card, borderColor: menuOpen ? c.purple : c.border }]}>
@@ -383,13 +393,15 @@ export default function RiderHome() {
               ) : null}
             </View>
 
-            {/* Map + overlays */}
-            <View>
+            {/* Map + overlays: flexes into spare height, never expands on touch */}
+            <View testID="map-area" style={styles.mapArea} onLayout={onMapArea}>
+              {mapArea > 0 ? (
               <View>
               <CampusMap
                 geometry={model.route.geometry}
                 terrain={model.route.terrain}
                 walkingGeometry={model.route.walkingGeometry}
+                alternateGeometry={alternateGeometry}
                 originId={state.originId}
                 destinationId={state.destinationId}
                 originPoint={st.originPoint ?? null}
@@ -400,9 +412,7 @@ export default function RiderHome() {
                 pickMode={mapPick}
                 arabic={ar}
                 disabled={model.busy}
-                height={mapExpansion.height}
-                compactHeight={mapH}
-                onInteraction={mapExpansion.expand}
+                height={mapH}
                 labels={{ setPickup: t('setPickup'), setDest: t('setDest'), tilesOffline: t('tilesOffline'), demoPath: t('demoPath'), stations: t('stations'), close: t('close'), outside: t('outsideArea'), recenter: t('recenter') }}
                 onScooterPress={openPassport}
                 onPickStation={pickStation}
@@ -412,7 +422,7 @@ export default function RiderHome() {
                 parkingZones={parkingOptions(state, parkingDestination(state))}
               />
               {!pickMode ? (
-                <View pointerEvents="none" style={[styles.distPill, { backgroundColor: c.card, bottom: mapH < 160 ? 70 : 20 }]} accessibilityLiveRegion="polite">
+                <View pointerEvents="none" style={[styles.distPill, { backgroundColor: c.card }]} accessibilityLiveRegion="polite">
                   {model.calculatingRoute ? (
                     <Text testID="route-calculating" style={[styles.distLabel, { color: c.mutedForeground }]}>{t('calculatingRoute')}</Text>
                   ) : freeIdle ? (
@@ -427,17 +437,8 @@ export default function RiderHome() {
                 </View>
               ) : null}
               </View>
-              <View style={styles.mapFooter}>
-              <TerrainLegend />
-              {mapExpansion.expanded ? (
-                <Pressable testID="map-collapse" accessibilityRole="button" accessibilityLabel={ar ? 'تصغير الخريطة' : 'Collapse map'}
-                  onPress={(e) => { e.stopPropagation(); mapExpansion.collapse(); }}
-                  style={[styles.collapse, { borderColor: c.border, backgroundColor: c.card }]}>
-                  <ChevronDown size={16} color={c.purple} style={{ transform: [{ rotate: '180deg' }] }} />
-                  <Text style={[styles.chipText, { color: c.purple }]}>{ar ? 'تصغير' : 'Collapse'}</Text>
-                </Pressable>
               ) : null}
-              </View>
+              <TerrainLegend />
             </View>
 
             {/* Mode bar */}
@@ -479,7 +480,7 @@ export default function RiderHome() {
                 <InstantCard model={model} notify={notify} openPassport={openPassport} onRequest={openRequest} onFree={openFree} />
               )}
             </View>
-          </ScrollView>
+          </View>
         )}
       </View>
 
@@ -522,14 +523,13 @@ function DestItem({ id, label, selected, onPress }: { id: PlaceId; label: string
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  frame: { flex: 1, maxWidth: 560, width: '100%', alignSelf: 'center', gap: 8 },
+  frame: { flex: 1, maxWidth: 560, width: '100%', alignSelf: 'center', gap: 6 },
   gap: { gap: 8 },
   flex: { flex: 1, minWidth: 0 },
   cardSlot: { gap: 8, flexShrink: 0 },
-  riderContent: { gap: 8, paddingBottom: 12 },
-  mapFooter: { gap: 4 },
-  collapse: { minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12, alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 42, zIndex: 40 },
+  mapArea: { flex: 1, minHeight: 152, justifyContent: 'flex-end', gap: 4 },
+  riderContent: { gap: 6 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, zIndex: 40, borderRadius: 16, borderWidth: 1, paddingHorizontal: 10 },
   accountMenu: { position: 'absolute', top: 48, width: 280, borderRadius: 22, borderWidth: 1, padding: 6, gap: 2, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
   profile: { borderRadius: 17, padding: 11, gap: 10, marginBottom: 4 },
   profileTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -556,13 +556,13 @@ const styles = StyleSheet.create({
   retry: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 9, minHeight: 36, justifyContent: 'center' },
   skeleton: { height: 160, borderRadius: 24 },
   whereWrap: { zIndex: 20 },
-  where: { flexDirection: 'row', alignItems: 'center', borderRadius: 18, borderWidth: 1.5, paddingLeft: 12, paddingRight: 6, minHeight: 56, gap: 8 },
-  whereMain: { flex: 1, minHeight: 54, justifyContent: 'center', gap: 2 },
+  where: { flexDirection: 'row', alignItems: 'center', borderRadius: 18, borderWidth: 1.5, paddingLeft: 12, paddingRight: 6, minHeight: 54, gap: 8 },
+  whereMain: { flex: 1, minHeight: 50, justifyContent: 'center', gap: 2 },
   whereQRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   whereQ: { fontSize: 12, fontWeight: '800', letterSpacing: 0.1, flexShrink: 1 },
-  whereLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  whereLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   whereFrom: { fontSize: 13.5, fontWeight: '600', flexShrink: 1 },
-  whereTo: { fontSize: 15, fontWeight: '800', flexShrink: 1 },
+  whereTo: { fontSize: 14, fontWeight: '800', flexShrink: 0 },
   dot: { width: 8, height: 8, borderRadius: 4 },
   swap: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   menu: { position: 'absolute', top: 62, left: 0, right: 0, borderRadius: 20, borderWidth: 1, padding: 6, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 10 },
@@ -571,13 +571,13 @@ const styles = StyleSheet.create({
   menuItemSmall: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingHorizontal: 10, borderRadius: 12 },
   menuText: { fontSize: 14.5, fontWeight: '600', flex: 1 },
   divider: { height: 1, marginVertical: 4, marginHorizontal: 8 },
-  distPill: { position: 'absolute', left: 8, bottom: 20, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, shadowColor: '#0F172A', shadowOpacity: 0.1, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
+  distPill: { position: 'absolute', left: 8, bottom: 44, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, shadowColor: '#0F172A', shadowOpacity: 0.1, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
   distLabel: { fontSize: 12.5, fontWeight: '700' },
   pickBanner: { position: 'absolute', left: 8, right: 52, bottom: 20, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, paddingLeft: 10, paddingRight: 4, paddingVertical: 4 },
   pickText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   pickClose: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  tabs: { flexDirection: 'row', borderRadius: 16, borderWidth: 1, padding: 4, gap: 4 },
-  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 38, borderRadius: 12 },
+  tabs: { flexDirection: 'row', borderRadius: 16, borderWidth: 1, padding: 3, gap: 4 },
+  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 36, borderRadius: 12 },
   tabText: { fontSize: 14, fontWeight: '700' },
   footerText: { fontSize: 12.5, fontWeight: '600' },
   toast: { position: 'absolute', alignSelf: 'center', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, maxWidth: '88%' },
