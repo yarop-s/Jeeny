@@ -29,6 +29,7 @@ export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMot
   const [minute, setMinute] = useState(start.getMinutes());
   const [review, setReview] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const dateStr = `${day.y}-${pad(day.m + 1)}-${pad(day.d)}`;
   const timeStr = `${pad(hour)}:${pad(minute)}`;
@@ -40,13 +41,19 @@ export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMot
   const canPrev = view.y > today.getFullYear() || (view.y === today.getFullYear() && view.m > today.getMonth());
   const shift = (d: number) => setView(({ y, m }) => { const n = new Date(y, m + d, 1); return { y: n.getFullYear(), m: n.getMonth() }; });
   const Back = ar ? ArrowRight : ArrowLeft;
-  const close = () => { setReview(false); onClose(); };
+  const close = () => { setReview(false); setFailed(false); onClose(); };
   const confirm = async () => {
     if (saving) return;
     const fresh = parseLocalSchedule(dateStr, timeStr, Date.now());
     if (fresh === null) { setReview(false); return; }
+    setFailed(false);
     setSaving(true);
-    try { if (await onConfirm(fresh)) { setReview(false); onClose(); } } finally { setSaving(false); }
+    try {
+      if (await onConfirm(fresh)) { setReview(false); onClose(); }
+      else setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally { setSaving(false); }
   };
   const monthName = (ar ? MONTHS_AR : MONTHS_EN)[view.m];
   const whenText = `${dateStr} · ${timeStr}`;
@@ -119,8 +126,9 @@ export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMot
             </View>
           )}
         </ScrollView>
+        {review && failed ? <Text accessibilityRole="alert" testID="schedule-submit-error" style={[styles.err, { color: c.danger, textAlign: align }]}>{t('reserveFailed')}</Text> : null}
         {!review ? (
-          <Button testID="schedule-review-open" label={t('reviewBooking')} disabled={at === null} onPress={() => setReview(true)} />
+          <Button testID="schedule-review-open" label={t('reviewBooking')} disabled={at === null} onPress={() => { setFailed(false); setReview(true); }} />
         ) : (
           <Button testID="schedule-confirm" label={t('confirmPay')} disabled={at === null || saving || disabled} onPress={() => void confirm()} />
         )}

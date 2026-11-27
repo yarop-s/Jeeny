@@ -206,7 +206,14 @@ export function RoutePanel({ model, notify, reducedMotion }: CardProps & { reduc
       <View style={styles.optRow} accessibilityRole="radiogroup">
         {connected.map((o) => {
           const active = o.id === model.state.routeId;
-          const blocked = model.busy || !o.safe;
+          // Its own hold must not make an otherwise safe reserved ride look unsafe.
+          // Do not apply that exemption to a different currently selected journey.
+          const heldSafe = activeBooking?.routeId === o.id && !!model.bookingScooter &&
+            activeBooking.journey?.originId === model.state.originId &&
+            activeBooking.journey?.destinationId === model.state.destinationId &&
+            Math.abs((activeBooking.distanceKm ?? activeBooking.journey?.distanceKm ?? -1) - o.route.distanceKm) < 0.000001;
+          const safe = o.safe || heldSafe;
+          const blocked = model.busy || !safe;
           return (
             <Pressable
               key={o.id}
@@ -215,7 +222,7 @@ export function RoutePanel({ model, notify, reducedMotion }: CardProps & { reduc
               testID={`route-${o.id.toLowerCase()}`}
               disabled={blocked}
               onPress={() => { tapFeedback(); setRoute(o.id as RouteId); }}
-              style={[styles.opt, { backgroundColor: active ? c.white : 'rgba(255,255,255,0.12)', borderColor: active ? c.white : 'rgba(255,255,255,0.28)', opacity: !o.safe ? 0.6 : 1 }]}
+              style={[styles.opt, { backgroundColor: active ? c.white : 'rgba(255,255,255,0.12)', borderColor: active ? c.white : 'rgba(255,255,255,0.28)', opacity: !safe ? 0.6 : 1 }]}
             >
               <View style={styles.optHead}>
                 <Num style={[styles.optName, { color: active ? c.purple : c.white }]}>{`Route ${o.id}`}</Num>
@@ -228,7 +235,7 @@ export function RoutePanel({ model, notify, reducedMotion }: CardProps & { reduc
                 {connected.length > 1 && o.equalTime ? <Badge on={active} muted label={t('sameTime')} /> : null}
                 {connected.length > 1 && o.equalFare ? <Badge on={active} muted label={t('sameFare')} /> : null}
               </View>
-              {!o.safe ? <Text style={[styles.optMeta, { color: active ? c.danger : c.white }]} numberOfLines={2}>{t('notSafe')}</Text> : null}
+              {!safe ? <Text style={[styles.optMeta, { color: active ? c.danger : c.white }]} numberOfLines={2}>{t('notSafe')}</Text> : null}
             </Pressable>
           );
         })}

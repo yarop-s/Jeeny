@@ -6,7 +6,7 @@ const colors = {
   light: {
     text: '#1E293B',
     tint: '#E6007E',
-    background: '#F3F4F7',
+    background: '#FFFFFF',
     foreground: '#1E293B',
     card: '#FFFFFF',
     cardForeground: '#1E293B',
