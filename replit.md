@@ -1,9 +1,11 @@
-# [Project name]
+# Jeeny TerrainFit
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A bilingual rider-only campus scooter simulation with offline route matching, five safety gates, wallet-backed bookings, and local trip history.
 
 ## Run & Operate
 
+- `pnpm --filter @workspace/mobile run dev` — managed Expo preview workflow
+- `pnpm --filter @workspace/mobile exec tsc --noEmit` — check the mobile app
 - `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
@@ -22,23 +24,32 @@ _Replace the heading above with the project's name, and this line with one sente
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/mobile/app/index.tsx` — rider screens and native modal sheets
+- `artifacts/mobile/src/engine/physics.ts` — cached route profiles and all five safety gates
+- `artifacts/mobile/src/state/RiderContext.tsx` — AsyncStorage-backed rider state, fare calculation, bookings, rewards, and ride lifecycle
+- `artifacts/mobile/components/CampusMap.tsx` — offline interactive SVG map
+- `artifacts/mobile/constants/colors.ts` — Jeeny palette
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- The mobile experience is deliberately frontend-only: it does not need a server, live maps, login, or payment provider.
+- All wallet and vehicle behavior is a local simulation, not a real charge, reservation, or vehicle certification.
+- The route profile models Route A's climb as 400 m at 8%, and Route B's as 600 m at 5%; the rest is flat. Walk & Save bypasses the entire modeled steep segment.
+- Peak power uses a controlled 10 km/h climbing speed and the same rolling resistance model as trip energy; this is a modeled assumption, not a certified motor curve.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
-
-## User preferences
-
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- English-first UI with a saved Arabic toggle and mirrored rider controls.
+- Instant scooter matching, Route A/B comparison, lecture reservations, and My Trips.
+- Simulated active ride progress, incident credit, modeled detour, and broken-unit maintenance.
+- Campus Pass savings, reward claims, terrain quiz, and scooter passports.
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Do not add native map or heavy chart packages; use SVG. Additional app libraries are restricted to Expo packages, AsyncStorage, SVG, and lucide-react-native.
+- Do not add fleet dashboards or AI X-Ray screens, fake phone frames, or device-status decorations.
+- Keep monetary state changes single-shot and check eligibility again before starting prepaid rides.
+- Native exports go in `/generated-artifacts/`, excluded from Git and publication.
 
 ## Pointers
 

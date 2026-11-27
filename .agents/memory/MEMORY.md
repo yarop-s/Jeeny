@@ -1,0 +1,1 @@
+- [TerrainFit calibration intent](terrainfit-scope.md) — The slide-reference energy equations are intentional acceptance constraints, not a vehicle model to replace.

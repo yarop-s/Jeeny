@@ -133,6 +133,18 @@ export function assessScooter(
   const remainingEnergyWh = Math.max(0, availableEnergyWh - tripEnergyWh);
   const effectiveGradeCapPct =
     weather === 'wet' ? scooter.wetGradeCapPct : scooter.dryGradeCapPct;
+  // Model a controlled 10 km/h uphill speed. Power and stored energy are
+  // separate gates: adequate battery alone does not guarantee a climb.
+  const speedMps = 10 / 3.6;
+  const rollingJ = Math.max(
+    0,
+    BASE_ROLLING_J_AT_75_KG +
+      ((riderWeightKg - 75) / 20) *
+        (BASE_ROLLING_J_AT_95_KG - BASE_ROLLING_J_AT_75_KG),
+  );
+  const peakPowerW =
+    ((riderWeightKg * 9.81 * route.gradePct) / 100 + rollingJ / 1200) *
+    speedMps / ENERGY_EFFICIENCY;
 
   const gates: SafetyGate[] = [
     {
@@ -152,8 +164,8 @@ export function assessScooter(
     },
     {
       name: 'Peak motor power',
-      passed: scooter.motorW >= 350,
-      detail: `${scooter.motorW} W motor`,
+      passed: scooter.motorW >= peakPowerW,
+      detail: `${Math.round(peakPowerW)} W required / ${scooter.motorW} W`,
     },
     {
       name: 'Thermal + brakes',
@@ -178,8 +190,19 @@ export function assessScooter(
 
 export function calculateWalkMeters(route: TerrainRoute, gradeCapPct: number) {
   if (route.gradePct <= gradeCapPct) return 0;
+  // Cached profiles: A contains 400 m at 8% (32 m climb), B contains
+  // 600 m at 5% (30 m climb). Remaining sections are modeled as flat.
   return Math.round(
-    (route.distanceKm * 1_000 * (route.gradePct - gradeCapPct)) /
-      route.gradePct,
+    Math.min(route.distanceKm * 1000, route.elevationGainM / (route.gradePct / 100)),
   );
+}
+
+export function walkAdjustedRoute(route: TerrainRoute, gradeCapPct: number): TerrainRoute {
+  const walkingMeters = calculateWalkMeters(route, gradeCapPct);
+  return {
+    ...route,
+    distanceKm: Math.max(0, route.distanceKm - walkingMeters / 1000),
+    elevationGainM: Math.max(0, route.elevationGainM - walkingMeters * route.gradePct / 100),
+    gradePct: walkingMeters > 0 ? 0 : route.gradePct,
+  };
 }

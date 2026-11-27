@@ -41,11 +41,11 @@ import {
   Zap,
 } from 'lucide-react-native';
 import { CampusMap } from '@/components/CampusMap';
-import { ROUTES, SCOOTERS, assessScooter, calculateWalkMeters } from '@/engine/physics';
-import type { RouteId } from '@/engine/physics';
+import { ROUTES, SCOOTERS, assessScooter, calculateWalkMeters } from '@/src/engine/physics';
+import type { RouteId } from '@/src/engine/physics';
 import { useColors } from '@/hooks/useColors';
-import { useRider } from '@/state/RiderContext';
-import type { RideFeedback, RiderMode } from '@/state/RiderContext';
+import { plannedRoute, quotedFare, useRider } from '@/src/state/RiderContext';
+import type { CompletedTrip, RideFeedback } from '@/src/state/RiderContext';
 
 type OpenSheet = 'passport' | 'sandbox' | 'pass' | 'rewards' | null;
 
@@ -240,12 +240,15 @@ export default function TerrainFitHome() {
   const {
     state,
     hydrated,
+    storageError,
     setLanguage,
     setRiderWeight,
     setWeather,
     setRoute,
     setMode,
     setRushHour,
+    setWalkAndSave,
+    setReverseDirection,
     requestRide,
     startAssignedRide,
     advanceRide,
@@ -260,17 +263,19 @@ export default function TerrainFitHome() {
     claimDeficitReward,
     claimParkingReward,
     answerQuiz,
+    resetRide,
   } = useRider();
   const [sheet, setSheet] = useState<OpenSheet>(null);
   const [passportId, setPassportId] = useState<'A' | 'B'>('B');
-  const [reverseDirection, setReverseDirection] = useState(false);
   const [notice, setNotice] = useState('');
   const [lectureMode, setLectureMode] = useState(false);
   const isArabic = state.language === 'ar';
+  const reverseDirection = state.reverseDirection;
   const copy = translations[state.language];
   const directionRow = isArabic ? 'row-reverse' : 'row';
   const alignText = isArabic ? 'right' : 'left';
-  const route = ROUTES[state.routeId];
+  const route = plannedRoute(state);
+  const baseRoute = ROUTES[state.routeId];
   const activeScooters = useMemo(
     () => SCOOTERS.filter((scooter) => !state.brokenScooterIds.includes(scooter.id)),
     [state.brokenScooterIds],
@@ -286,12 +291,20 @@ export default function TerrainFitHome() {
     .filter((assessment) => assessment.eligible)
     .sort((first, second) => second.scooter.motorW - first.scooter.motorW);
   const selectedScooter = eligible[0] ?? null;
-  const baseFare = state.rushHour ? 0.56 : 0.45;
-  const fare = state.passType ? Number((baseFare * 0.6).toFixed(2)) : baseFare;
+  const fare = quotedFare(state);
   const activeBooking = state.bookings.find((booking) => booking.status === 'booked');
   const currentRide = state.ride;
   const currentRideTrip = currentRide.completedRideId;
-  const walkMeters = calculateWalkMeters(route, selectedScooter?.effectiveGradeCapPct ?? 7);
+  const finishedTrip = state.trips.find((trip) => trip.id === currentRideTrip);
+  const completionMessage = currentRide.feedback === 'broken' ? copy.brokenFinish :
+    finishedTrip?.uphillPoints ? copy.smoothFinish : (isArabic ? 'حُفظت الرحلة بنجاح.' : 'Ride saved successfully.');
+  const walkMeters = calculateWalkMeters(baseRoute, state.weather === 'wet' ? 5 : 6);
+  const busy = ['requested', 'evaluating', 'assigned', 'active'].includes(currentRide.status);
+  const canTransact = hydrated && !storageError;
+  const bookingScooter = activeBooking ? SCOOTERS.find((scooter) =>
+    !state.brokenScooterIds.includes(scooter.id) &&
+    assessScooter(scooter, plannedRoute(state, activeBooking.routeId, activeBooking.walkAndSave, activeBooking.reverseDirection), state.riderWeightKg, state.weather).eligible,
+  ) : null;
   const topInset = Platform.OS === 'web' ? Math.max(insets.top, 67) : insets.top;
   const bottomInset = Platform.OS === 'web' ? 34 : insets.bottom;
 
@@ -310,7 +323,7 @@ export default function TerrainFitHome() {
     if (created) showNotice(copy.scheduleSaved);
     else
       showNotice(
-        state.walletJod < fare ? copy.balanceLow : copy.alreadyBooked,
+        !selectedScooter ? copy.noRide : state.walletJod < fare ? copy.balanceLow : copy.alreadyBooked,
       );
   };
 
@@ -326,7 +339,7 @@ export default function TerrainFitHome() {
       edges={['top', 'bottom', 'left', 'right']}
       style={[styles.safeArea, shellBackground]}
     >
-      <StatusBar barStyle="light-content" backgroundColor={colors.deepPurple} />
+      <StatusBar barStyle="light-content" />
       <View style={[styles.page, { paddingBottom: bottomInset }]}>
         <View style={[styles.header, webHeaderInset, { flexDirection: directionRow }]}>
           <View style={[styles.brandGroup, { flexDirection: directionRow }]}>
@@ -355,6 +368,7 @@ export default function TerrainFitHome() {
               onPress={() => setSheet('pass')}
             >
               <Ticket size={16} color={colors.lime} />
+              <Text style={styles.headerActionLabel}>{copy.campusPass}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -363,6 +377,7 @@ export default function TerrainFitHome() {
               onPress={() => setSheet('rewards')}
             >
               <Gift size={16} color={colors.lavender} />
+              <Text style={styles.headerActionLabel}>{copy.rewards}</Text>
             </Pressable>
           </View>
         </View>
@@ -373,6 +388,7 @@ export default function TerrainFitHome() {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
+          {storageError ? <Text accessibilityRole="alert" style={styles.errorBanner}>{storageError}</Text> : null}
           <View style={[styles.riderStrip, { flexDirection: directionRow, backgroundColor: colors.surfacePurple, borderColor: colors.borderPurple }]}>
             <View style={[styles.riderIdentity, { flexDirection: directionRow }]}>
               <View style={[styles.avatar, { backgroundColor: colors.lavender }]}>
@@ -409,7 +425,8 @@ export default function TerrainFitHome() {
               accessibilityLabel={copy.swap}
               testID="swap-directions"
               style={[styles.swapButton, { borderColor: colors.borderPurple }]}
-              onPress={() => setReverseDirection((value) => !value)}
+              onPress={() => setReverseDirection(!reverseDirection)}
+              disabled={busy}
             >
               <ArrowLeftRight size={17} color={colors.lavender} />
             </Pressable>
@@ -435,7 +452,11 @@ export default function TerrainFitHome() {
             <CampusMap
               onScooterPress={openPassport}
               brokenScooterIds={state.brokenScooterIds}
-              wet={state.weather === 'wet' || state.ride.recovered}
+              wet={state.weather === 'wet' && !state.walkAndSave}
+              recovered={state.ride.recovered && state.ride.status === 'active'}
+              routeId={state.routeId}
+              reverse={reverseDirection}
+              arabic={isArabic}
             />
             <View style={[styles.mapLegend, { flexDirection: directionRow }]}>
               <Legend color={colors.lime} text={isArabic ? 'مسار آمن' : 'Safe route'} />
@@ -465,11 +486,14 @@ export default function TerrainFitHome() {
                     {isArabic ? 'تفريغ البطارية مباشر ضمن المحاكاة' : 'Simulated live battery drain'}
                   </Text>
                 </View>
-                <Text style={[styles.segmentValue, NUMERIC_STYLE]}>{Math.min(currentRide.segment * 12, 36)}%</Text>
+                <Text style={[styles.segmentValue, NUMERIC_STYLE]}>{Math.max(0, ((currentRide.availableEnergyWh - currentRide.tripEnergyWh * currentRide.progress) / currentRide.usableEnergyWh) * 100).toFixed(0)}%</Text>
               </View>
               <View style={[styles.progressTrack, { backgroundColor: colors.borderPurple }]}>
-                <View style={[styles.progressFill, { backgroundColor: colors.lime, width: `${Math.max(8, (currentRide.segment / 3) * 100)}%` }]} />
+                <View style={[styles.progressFill, { backgroundColor: colors.lime, width: `${Math.max(2, currentRide.progress * 100)}%` }]} />
               </View>
+              <Text style={[styles.bodyMuted, NUMERIC_STYLE]}>
+                {(currentRide.progress * ROUTES[currentRide.routeId].distanceKm).toFixed(2)} / {ROUTES[currentRide.routeId].distanceKm.toFixed(1)} km · {currentRide.recovered ? '18 → 10 km/h' : '18 km/h'} · {Math.round(currentRide.availableEnergyWh / currentRide.usableEnergyWh * 100)}% → {Math.max(0, (currentRide.availableEnergyWh - currentRide.tripEnergyWh * currentRide.progress) / currentRide.usableEnergyWh * 100).toFixed(0)}%
+              </Text>
               <View style={[styles.rideActionRow, { flexDirection: directionRow }]}>
                 <Pressable
                   accessibilityRole="button"
@@ -541,10 +565,10 @@ export default function TerrainFitHome() {
                   <Check size={17} color={colors.white} />
                 </View>
                 <Text style={[styles.bodyStrong, styles.flexOne, { textAlign: alignText }]}>
-                  {currentRide.feedback === 'broken' ? copy.brokenFinish : copy.smoothFinish}
+                  {completionMessage}
                 </Text>
               </View>
-              <Pressable accessibilityRole="button" testID="dismiss-ride-feedback" style={[styles.secondaryAction, { borderColor: colors.borderPurple }]} onPress={() => setMode('trips')}>
+              <Pressable accessibilityRole="button" testID="dismiss-ride-feedback" style={[styles.secondaryAction, { borderColor: colors.borderPurple }]} onPress={() => { resetRide(); setMode('trips'); }}>
                 <Text style={styles.secondaryActionText}>{copy.done} · {copy.trips}</Text>
               </Pressable>
             </View>
@@ -552,12 +576,21 @@ export default function TerrainFitHome() {
 
           {state.mode === 'instant' && currentRide.status !== 'active' && currentRide.status !== 'feedback' ? (
             <View style={[styles.matchCard, { backgroundColor: colors.white }]}>
+              <Text style={[styles.matchEyebrow, { color: colors.deepPurple, textAlign: alignText }]}>{isArabic ? 'إلى أين؟' : 'WHERE TO?'}</Text>
               <View style={[styles.sectionTitleRow, { flexDirection: directionRow }]}>
+                <Text style={[styles.assignedName, { color: colors.deepPurple, flex: 1, textAlign: alignText }]}>
+                  {reverseDirection ? copy.destination : copy.location} → {reverseDirection ? copy.location : copy.destination}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={copy.swap} hitSlop={12} testID="card-swap-directions" onPress={() => setReverseDirection(!reverseDirection)} disabled={busy}>
+                  <ArrowLeftRight size={20} color={colors.magenta} />
+                </Pressable>
+              </View>
+              <View style={[styles.sectionTitleRow, { flexDirection: directionRow, backgroundColor: selectedScooter ? colors.lime : colors.lavender, padding: 12, borderRadius: 15 }]}>
                 <View style={[styles.iconBubble, { backgroundColor: selectedScooter ? colors.lime : colors.excluded }]}>
                   {selectedScooter ? <Sparkles size={17} color={colors.deepPurple} /> : <CircleHelp size={17} color={colors.white} />}
                 </View>
                 <View style={styles.flexOne}>
-                  <Text style={[styles.matchEyebrow, { textAlign: alignText }]}>{selectedScooter ? copy.ready : copy.noRide}</Text>
+                  <Text style={[styles.matchEyebrow, { textAlign: alignText, color: colors.deepPurple }]}>{selectedScooter ? copy.ready : copy.noRide}</Text>
                   <Text style={[styles.matchHeadline, { textAlign: alignText, color: colors.deepPurple }]}>
                     {selectedScooter ? copy.readyCopy : (isArabic ? 'سلامتك أولاً، لا يوجد خيار آمن الآن.' : 'Safety comes first. No safe scooter is available right now.')}
                   </Text>
@@ -594,11 +627,12 @@ export default function TerrainFitHome() {
               ) : (
                 <>
                   <View style={[styles.emptyExplain, { backgroundColor: '#FFF1F2' }]}>
+                    {assessments.length === 0 ? <Text style={styles.explainText}>{isArabic ? 'تم إيقاف جميع الوحدات للصيانة.' : 'All units are grounded for maintenance.'}</Text> : null}
                     {assessments.map((assessment) => {
                       const failedGate = assessment.gates.find((gate) => !gate.passed);
                       return (
                         <Text key={assessment.scooter.id} style={[styles.explainText, { color: colors.deepPurple, textAlign: alignText }]}>
-                          {assessment.scooter.name}: {failedGate?.name ?? 'Unavailable'} — {failedGate?.detail ?? 'not in service'}
+                          {assessment.scooter.name}: {isArabic ? 'غير مناسب لهذا المسار أو الطقس' : `${failedGate?.name ?? 'Unavailable'} — ${failedGate?.detail ?? 'not in service'}`}
                         </Text>
                       );
                     })}
@@ -607,21 +641,26 @@ export default function TerrainFitHome() {
                 </>
               )}
 
-              {currentRide.status === 'evaluating' ? (
+              {currentRide.status === 'assigned' ? <Text style={[styles.assignedName, { color: colors.deepPurple, textAlign: alignText }]}>{copy.assigned} · {isArabic ? 'وصول تجريبي خلال دقيقتين' : 'Simulated pickup ETA · 2 min'}</Text> : null}
+              {currentRide.status === 'evaluating' || currentRide.status === 'requested' ? (
                 <View style={[styles.evaluatingButton, { backgroundColor: colors.surfacePurple }]}>
-                  <Text style={styles.primaryActionText}>{copy.evaluating}</Text>
+                  <Text style={styles.primaryActionText}>{currentRide.status === 'requested' ? (isArabic ? 'تم الطلب…' : 'Requested…') : copy.evaluating}</Text>
                 </View>
               ) : currentRide.status === 'assigned' ? (
-                <Pressable accessibilityRole="button" testID="start-assigned-ride" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={startAssignedRide}>
+                <Pressable accessibilityRole="button" testID="start-assigned-ride" style={[styles.primaryAction, { backgroundColor: colors.magenta, opacity: selectedScooter && canTransact ? 1 : 0.4 }]} onPress={startAssignedRide} disabled={!selectedScooter || !canTransact}>
                   <Text style={styles.primaryActionText}>{copy.startRide}</Text>
                   <ArrowRight size={17} color={colors.white} />
                 </Pressable>
               ) : selectedScooter ? (
-                <Pressable accessibilityRole="button" testID="request-scooter" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={() => requestRide(selectedScooter.scooter.id)} disabled={!hydrated}>
+                <Pressable accessibilityRole="button" testID="request-scooter" style={[styles.primaryAction, { backgroundColor: colors.magenta, opacity: canTransact ? 1 : 0.4 }]} onPress={() => state.walletJod < fare ? showNotice(copy.balanceLow) : requestRide(selectedScooter.scooter.id)} disabled={!canTransact}>
                   <Text style={styles.primaryActionText}>{copy.request}</Text>
                   <ArrowRight size={17} color={colors.white} />
                 </Pressable>
-              ) : null}
+              ) : (
+                <Pressable accessibilityRole="button" testID="simulate-car-backup" style={[styles.primaryAction, { backgroundColor: colors.deepPurple }]} onPress={() => showNotice(copy.carBackup)}>
+                  <Text style={styles.primaryActionText}>{isArabic ? 'محاكاة سيارة جيني' : 'Simulate Jeeny Car backup'}</Text>
+                </Pressable>
+              )}
             </View>
           ) : null}
 
@@ -641,6 +680,7 @@ export default function TerrainFitHome() {
                 <Text style={styles.routeStatText}><Text style={styles.numeric}>~{route.gradePct}%</Text></Text>
               </View>
               {route.profileNote ? <Text style={[styles.profileNote, { textAlign: alignText }]}>{copy.modeled}</Text> : null}
+              {!selectedScooter ? <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{copy.noRide}</Text> : null}
               <View style={[styles.lectureToggle, { flexDirection: directionRow }]}>
                 <Pressable accessibilityRole="button" testID="schedule-now" style={[styles.scheduleChoice, !lectureMode && { backgroundColor: colors.deepPurple }]} onPress={() => setLectureMode(false)}>
                   <Sun size={14} color={!lectureMode ? colors.lime : colors.lavender} />
@@ -657,7 +697,7 @@ export default function TerrainFitHome() {
                 <Text style={styles.discountHint}>{state.passType ? '−40%' : (state.rushHour ? '0%' : '—')}</Text>
               </Pressable>
               {walkMeters > 0 ? (
-                <View style={[styles.walkBox, { flexDirection: directionRow, borderColor: colors.cyan }]}>
+                <Pressable accessibilityRole="switch" accessibilityState={{ checked: state.walkAndSave }} testID="walk-save-toggle" onPress={() => setWalkAndSave(!state.walkAndSave)} style={[styles.walkBox, { flexDirection: directionRow, borderColor: colors.cyan, backgroundColor: state.walkAndSave ? colors.deepPurple : 'transparent' }]}>
                   <Footprints size={17} color={colors.cyan} />
                   <View style={styles.flexOne}>
                     <Text style={[styles.walkTitle, { textAlign: alignText }]}>{copy.smartWalk}</Text>
@@ -665,8 +705,8 @@ export default function TerrainFitHome() {
                       {copy.walkBypass} <Text style={[styles.numeric, styles.walkCopy]}>{walkMeters} m</Text> {isArabic ? 'لتجاوز الجزء الحاد' : 'to bypass the steep segment'} · {copy.discount}
                     </Text>
                   </View>
-                  <Text style={[styles.numeric, styles.walkFare]}>{(fare * 0.7).toFixed(2)} JOD</Text>
-                </View>
+                  <Text style={[styles.numeric, styles.walkFare]}>{(state.walkAndSave ? fare : fare * 0.7).toFixed(2)} JOD {state.walkAndSave ? '✓' : '+'}</Text>
+                </Pressable>
               ) : null}
               {activeBooking ? (
                 <View style={styles.bookingRow}>
@@ -675,15 +715,20 @@ export default function TerrainFitHome() {
                     <Pressable accessibilityRole="button" testID="cancel-reservation" style={[styles.secondaryAction, { borderColor: colors.borderPurple }]} onPress={() => { cancelBooking(activeBooking.id); showNotice(copy.refund); }}>
                       <Text style={styles.secondaryActionText}>{copy.cancel}</Text>
                     </Pressable>
-                    <Pressable accessibilityRole="button" testID="start-prepaid-ride" style={[styles.primaryAction, styles.compactAction, { backgroundColor: colors.magenta }]} onPress={() => selectedScooter && startBooking(activeBooking.id, selectedScooter.scooter.id)} disabled={!selectedScooter}>
+                    <Pressable accessibilityRole="button" testID="start-prepaid-ride" style={[styles.primaryAction, styles.compactAction, { backgroundColor: colors.magenta, opacity: bookingScooter ? 1 : 0.4 }]} onPress={() => bookingScooter && startBooking(activeBooking.id, bookingScooter.id)} disabled={!bookingScooter || busy}>
                       <Text style={styles.primaryActionText}>{copy.startPrepaid}</Text>
                     </Pressable>
                   </View>
                 </View>
               ) : (
-                <Pressable accessibilityRole="button" testID="reserve-route" style={[styles.primaryAction, { backgroundColor: colors.magenta }]} onPress={createReservation} disabled={!hydrated}>
-                  <Text style={styles.primaryActionText}>{copy.reserve}</Text>
-                  <CreditCard size={16} color={colors.white} />
+                <Pressable accessibilityRole="button" testID={lectureMode ? "reserve-route" : currentRide.status === 'assigned' ? 'route-start-assigned' : 'route-request-now'} style={[styles.primaryAction, { backgroundColor: colors.magenta, opacity: selectedScooter && (!busy || currentRide.status === 'assigned') && canTransact ? 1 : 0.4 }]} onPress={() => {
+                  if (currentRide.status === 'assigned') startAssignedRide();
+                  else if (lectureMode) createReservation();
+                  else if (state.walletJod < fare) showNotice(copy.balanceLow);
+                  else if (selectedScooter) requestRide(selectedScooter.scooter.id);
+                }} disabled={!canTransact || !selectedScooter || (busy && currentRide.status !== 'assigned')}>
+                  <Text style={styles.primaryActionText}>{currentRide.status === 'assigned' ? copy.startRide : currentRide.status === 'requested' ? (isArabic ? 'تم الطلب…' : 'Requested…') : currentRide.status === 'evaluating' ? copy.evaluating : lectureMode ? copy.reserve : copy.request}</Text>
+                  {lectureMode ? <CreditCard size={16} color={colors.white} /> : <ArrowRight size={16} color={colors.white} />}
                 </Pressable>
               )}
             </View>
@@ -700,6 +745,9 @@ export default function TerrainFitHome() {
                     <Text style={[styles.bodyMuted, { textAlign: alignText }]}>10:50 AM · <Text style={styles.numeric}>{activeBooking.fareJod.toFixed(2)} JOD</Text></Text>
                   </View>
                   <Pressable accessibilityRole="button" testID="trip-cancel" onPress={() => cancelBooking(activeBooking.id)}><X size={18} color={colors.lavender} /></Pressable>
+                  <Pressable accessibilityRole="button" accessibilityLabel={copy.startPrepaid} testID="trip-start-prepaid" disabled={!bookingScooter || busy} onPress={() => bookingScooter && startBooking(activeBooking.id, bookingScooter.id)} style={{ padding: 10, opacity: bookingScooter && !busy ? 1 : 0.4 }}>
+                    <Zap size={20} color={colors.lime} />
+                  </Pressable>
                 </View>
               ) : null}
               {state.trips.length === 0 && !activeBooking ? (
@@ -709,14 +757,16 @@ export default function TerrainFitHome() {
                 </View>
               ) : null}
               {state.trips.map((trip) => (
-                <View key={trip.id} style={[styles.tripItem, { flexDirection: directionRow, borderColor: colors.borderPurple }]}>
+                <Pressable key={trip.id} accessibilityRole="button" testID={`trip-passport-${trip.scooterId}`} onPress={() => openPassport(trip.scooterId as 'A' | 'B')} style={[styles.tripItem, { flexDirection: directionRow, borderColor: colors.borderPurple }]}>
                   <View style={[styles.tripIcon, { backgroundColor: colors.deepPurple }]}><Bike size={17} color={trip.feedback === 'broken' ? colors.warning : colors.lime} /></View>
                   <View style={styles.flexOne}>
-                    <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{trip.routeId === 'A' ? copy.routeA : copy.routeB} · Unit {trip.scooterId}</Text>
+                    <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{trip.routeId === 'A' ? copy.routeA : copy.routeB} · {isArabic ? 'الوحدة' : 'Unit'} {trip.scooterId}</Text>
                     <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{new Date(trip.completedAt).toLocaleDateString(isArabic ? 'ar-JO' : 'en-US')} · {trip.feedback === 'broken' ? copy.broken : trip.feedback === 'weak' ? copy.weak : copy.smooth}</Text>
+                    <Text style={[styles.bodyMuted, NUMERIC_STYLE]}>{(trip.fareJod ?? 0).toFixed(2)} JOD · {Math.round(trip.arrivalPercent ?? 0)}%</Text>
+                    {trip.incidentReported ? <Text style={styles.bodyMuted}>{trip.incidentApproved ? (isArabic ? 'بلاغ معتمد · +0.75 دينار' : 'Report approved · +0.75 JOD') : copy.pendingReview}</Text> : null}
                   </View>
                   <ChevronRight size={17} color={colors.mutedForeground} />
-                </View>
+                </Pressable>
               ))}
               {state.trips[0] ? (
                 <View style={[styles.rewardActions, { flexDirection: directionRow }]}>
@@ -729,7 +779,7 @@ export default function TerrainFitHome() {
                 </View>
               ) : null}
               {currentRideTrip ? (
-                <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{currentRide.feedback === 'broken' ? copy.brokenFinish : copy.smoothFinish}</Text>
+                <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{completionMessage}</Text>
               ) : null}
             </View>
           ) : null}
@@ -744,10 +794,10 @@ export default function TerrainFitHome() {
             </View>
             {assessments.length > 0 ? (
               <View style={[styles.gateGrid, { flexDirection: directionRow }]}>
-                {assessments[0].gates.map((gate) => (
+                {(selectedScooter ?? assessments[0]).gates.map((gate, index) => (
                   <View key={gate.name} style={[styles.gatePill, { flexDirection: directionRow }]}>
                     <View style={[styles.gateDot, { backgroundColor: gate.passed ? colors.eligible : colors.excluded }]} />
-                    <Text style={styles.gatePillText}>{gate.name}</Text>
+                    <Text style={styles.gatePillText}>{isArabic ? ['المنطقة والتصريح', 'الميل والتماسك', 'احتياطي 20٪', 'قدرة المحرك', 'الحرارة والفرامل'][index] : gate.name}</Text>
                   </View>
                 ))}
               </View>
@@ -831,6 +881,8 @@ export default function TerrainFitHome() {
                   scooter={SCOOTERS.find((item) => item.id === passportId) ?? SCOOTERS[1]}
                   assessment={assessments.find((item) => item.scooter.id === passportId)}
                   isBroken={state.brokenScooterIds.includes(passportId)}
+                  trips={state.trips.filter((trip) => trip.scooterId === passportId)}
+                  arabic={isArabic}
                   colors={colors}
                   copy={copy}
                   alignText={alignText}
@@ -884,7 +936,7 @@ export default function TerrainFitHome() {
                 <View style={[styles.quizCard, { backgroundColor: colors.deepPurple }]}>
                   <Text style={[styles.bodyStrong, { textAlign: alignText }]}>{copy.quiz}</Text>
                   <View style={[styles.quizChoices, { flexDirection: directionRow }]}>
-                    <Pressable accessibilityRole="button" testID="quiz-same-climb" style={[styles.quizChoice, { borderColor: colors.borderPurple }]} onPress={() => answerQuiz(false)}>
+                    <Pressable accessibilityRole="button" testID="quiz-same-climb" style={[styles.quizChoice, { borderColor: colors.borderPurple }]} onPress={() => { answerQuiz(false); showNotice(isArabic ? 'تختلف الطاقة المطلوبة حسب الارتفاع، حاول مجدداً.' : 'Elevation changes the energy required. Try again.'); }}>
                       <Text style={styles.quizText}>{copy.same}</Text>
                     </Pressable>
                     <Pressable accessibilityRole="button" testID="quiz-different-climb" style={[styles.quizChoice, { borderColor: colors.lime }]} onPress={() => { answerQuiz(true); showNotice(state.quizClaimed ? copy.quizAlready : copy.quizEarned); }}>
@@ -1010,6 +1062,8 @@ function PassportDetails({
   scooter,
   assessment,
   isBroken,
+  trips,
+  arabic,
   colors,
   copy,
   alignText,
@@ -1017,19 +1071,21 @@ function PassportDetails({
   scooter: (typeof SCOOTERS)[number];
   assessment: ReturnType<typeof assessScooter> | undefined;
   isBroken: boolean;
+  trips: CompletedTrip[];
+  arabic: boolean;
   colors: ReturnType<typeof useColors>;
   copy: (typeof translations)['en'] | (typeof translations)['ar'];
   alignText: 'left' | 'right';
 }) {
   return (
-    <View>
+    <View style={{ direction: arabic ? 'rtl' : 'ltr' }}>
       <View style={[styles.passportHero, { backgroundColor: colors.deepPurple }]}>
         <View style={[styles.passportBike, { backgroundColor: colors.surfacePurple }]}>
           <Bike size={27} color={colors.lime} />
         </View>
         <View style={styles.flexOne}>
           <Text style={[styles.passportName, { textAlign: alignText }]}>{scooter.name}</Text>
-          <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{scooter.tier} · Unit {scooter.id} · {isBroken ? 'Out of service' : 'Ready'}</Text>
+          <Text style={[styles.bodyMuted, { textAlign: alignText }]}>{scooter.tier} · {arabic ? 'الوحدة' : 'Unit'} {scooter.id} · {isBroken ? (arabic ? 'خارج الخدمة' : 'Out of service') : (arabic ? 'جاهز' : 'Ready')}</Text>
         </View>
         <BatteryCharging size={20} color={colors.lime} />
       </View>
@@ -1044,9 +1100,10 @@ function PassportDetails({
           <Path d="M4 57 C36 53 41 32 72 39 S111 58 143 36 S182 19 210 31 S253 48 296 17 L296 71 L4 71 Z" fill={colors.magenta} opacity="0.18" />
           <Path d="M4 57 C36 53 41 32 72 39 S111 58 143 36 S182 19 210 31 S253 48 296 17" stroke={colors.lime} strokeWidth="3" fill="none" strokeLinecap="round" />
         </Svg>
+        <Text style={styles.chartCaption}>{arabic ? 'رسم توضيحي فقط، ليس قياساً حياً' : 'ILLUSTRATIVE ONLY · NOT LIVE TELEMETRY'}</Text>
         <View style={[styles.chartFooter, { flexDirection: 'row' }]}>
-          <Text style={styles.chartCaption}>30 DAYS AGO</Text>
-          <Text style={styles.chartCaption}>TODAY</Text>
+          <Text style={styles.chartCaption}>{arabic ? 'قبل 30 يوماً' : '30 DAYS AGO'}</Text>
+          <Text style={styles.chartCaption}>{arabic ? 'اليوم' : 'TODAY'}</Text>
         </View>
       </View>
       <View style={[styles.passportStats, { flexDirection: 'row' }]}>
@@ -1055,14 +1112,20 @@ function PassportDetails({
         <PassportStat label="TEMP" value={`${scooter.motorTempC}°C`} colors={colors} />
       </View>
       <Text style={[styles.sheetSectionLabel, { marginTop: 19 }]}>{copy.capability}</Text>
-      {assessment ? assessment.gates.map((gate) => (
+      {assessment ? assessment.gates.map((gate, index) => (
         <View key={gate.name} style={[styles.passportGate, { flexDirection: 'row', borderColor: colors.borderPurple }]}>
           <View style={[styles.gateDot, { backgroundColor: gate.passed ? colors.eligible : colors.excluded }]} />
           <View style={styles.flexOne}>
-            <Text style={styles.passportGateTitle}>{gate.name}</Text>
-            <Text style={styles.passportGateDetail}>{gate.detail}</Text>
+            <Text style={styles.passportGateTitle}>{arabic ? ['المنطقة والتصريح', 'الميل والتماسك', 'احتياطي 20٪', 'قدرة المحرك', 'الحرارة والفرامل'][index] : gate.name}</Text>
+            <Text style={[styles.passportGateDetail, NUMERIC_STYLE]}>{arabic ? [
+              gate.passed ? 'التصريح الجامعي ساري' : 'التصريح مطلوب',
+              `${assessment.effectiveGradeCapPct}% حد الميل في الطقس الحالي`,
+              `${assessment.remainingEnergyWh.toFixed(1)} Wh متبقية / ${assessment.reserveEnergyWh.toFixed(1)} Wh احتياطي`,
+              `${scooter.motorW} W قدرة المحرك`,
+              `${scooter.motorTempC}°C · ${scooter.brakesOk ? 'الفرامل سليمة' : 'تحتاج صيانة'}`,
+            ][index] : gate.detail}</Text>
           </View>
-          <Text style={[styles.passportGateStatus, { color: gate.passed ? colors.eligible : colors.excluded }]}>{gate.passed ? 'PASS' : 'FAIL'}</Text>
+          <Text style={[styles.passportGateStatus, { color: gate.passed ? colors.eligible : colors.excluded }]}>{gate.passed ? (arabic ? 'ناجح' : 'PASS') : (arabic ? 'مستبعد' : 'FAIL')}</Text>
         </View>
       )) : (
         <Text style={styles.bodyMuted}>{isBroken ? 'Grounded after rider feedback.' : 'Choose a route to calculate capability.'}</Text>
@@ -1070,8 +1133,14 @@ function PassportDetails({
       <Text style={[styles.sheetSectionLabel, { marginTop: 19 }]}>{copy.history}</Text>
       <View style={[styles.maintenanceRow, { borderColor: colors.borderPurple }]}>
         <Clock3 size={15} color={colors.lavender} />
-        <Text style={styles.bodyMuted}>{copy.noHistory}</Text>
+        <Text style={[styles.bodyMuted, { flex: 1 }]}>{isBroken ? (arabic ? 'تذكرة صيانة · إطار / عطل — تم إيقاف الوحدة' : 'Maintenance ticket · Broken / flat tire — unit grounded') : trips.length === 0 ? copy.noHistory : `${trips.length} ${arabic ? 'رحلات مسجلة' : 'recorded rides'}`}</Text>
       </View>
+      {trips.map((trip) => (
+        <View key={trip.id} style={[styles.tripItem, { borderColor: colors.borderPurple }]}>
+          <Text style={[styles.bodyMuted, { flex: 1 }]}>{new Date(trip.completedAt).toLocaleDateString(arabic ? 'ar-JO' : 'en-US')} · {trip.feedback === 'broken' ? copy.broken : trip.feedback === 'weak' ? copy.weak : copy.smooth}</Text>
+          <Text style={[styles.bodyStrong, NUMERIC_STYLE]}>{(trip.fareJod ?? 0).toFixed(2)} JOD</Text>
+        </View>
+      ))}
     </View>
   );
 }
@@ -1086,6 +1155,8 @@ function PassportStat({ label, value, colors }: { label: string; value: string; 
 }
 
 const styles = StyleSheet.create({
+  headerActionLabel: { color: '#F3E8FF', fontSize: 9, fontWeight: '600' },
+  errorBanner: { color: '#FFFFFF', backgroundColor: '#9B2345', padding: 12, borderRadius: 12, fontSize: 13 },
   safeArea: { flex: 1 },
   page: { flex: 1 },
   header: {
@@ -1100,9 +1171,9 @@ const styles = StyleSheet.create({
   brandName: { color: '#FFFFFF', fontSize: 19, lineHeight: 21, fontWeight: '800', letterSpacing: -0.7 },
   brandSub: { color: '#D7C4F2', fontSize: 8, fontWeight: '800', letterSpacing: 1.6 },
   headerActions: { alignItems: 'center', gap: 7 },
-  languagePill: { height: 34, minWidth: 42, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 12, paddingHorizontal: 9 },
+  languagePill: { height: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 12, paddingHorizontal: 9 },
   languageLabel: { color: '#F3E8FF', fontSize: 11, fontWeight: '700' },
-  headerIconButton: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  headerIconButton: { minWidth: 52, minHeight: 44, paddingHorizontal: 6, borderRadius: 12, gap: 4, alignItems: 'center', justifyContent: 'center' },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16, paddingBottom: 112, gap: 14 },
   riderStrip: { minHeight: 66, paddingHorizontal: 12, paddingVertical: 10, alignItems: 'center', justifyContent: 'space-between', borderRadius: 17, borderWidth: 1 },
@@ -1118,7 +1189,7 @@ const styles = StyleSheet.create({
   sectionHeading: { alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
   eyebrow: { color: '#C6F932', fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },
   pageTitle: { color: '#FFFFFF', fontSize: 19, fontWeight: '800', letterSpacing: -0.6, marginTop: 3 },
-  swapButton: { width: 37, height: 37, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  swapButton: { width: 44, height: 44, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   routeEndpoints: { alignItems: 'center', justifyContent: 'space-between', marginTop: -5 },
   endpoint: { alignItems: 'center', gap: 5 },
   endpointText: { color: '#F3E8FF', fontSize: 10, fontWeight: '600' },
@@ -1147,7 +1218,7 @@ const styles = StyleSheet.create({
   energySummary: { marginLeft: 'auto', fontSize: 9, fontWeight: '700' },
   primaryAction: { minHeight: 48, borderRadius: 15, paddingHorizontal: 15, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
   compactAction: { minHeight: 42, flex: 1 },
-  primaryActionText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  primaryActionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   evaluatingButton: { minHeight: 48, borderRadius: 15, justifyContent: 'center', alignItems: 'center' },
   emptyExplain: { padding: 11, borderRadius: 13, gap: 6 },
   explainText: { fontSize: 9, lineHeight: 14, fontWeight: '600' },
@@ -1172,8 +1243,8 @@ const styles = StyleSheet.create({
   walkCopy: { color: '#D7C4F2', fontSize: 9, lineHeight: 14, marginTop: 2 },
   walkFare: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
   bookingRow: { gap: 9 },
-  bodyStrong: { color: '#FFFFFF', fontSize: 12, fontWeight: '800', lineHeight: 18 },
-  bodyMuted: { color: '#BCA6D5', fontSize: 10, lineHeight: 16 },
+  bodyStrong: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', lineHeight: 20 },
+  bodyMuted: { color: '#BCA6D5', fontSize: 12, lineHeight: 18 },
   secondaryAction: { minHeight: 41, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
   secondaryActionText: { color: '#F3E8FF', fontSize: 10, fontWeight: '700' },
   rideActionRow: { gap: 8, alignItems: 'center' },
@@ -1190,12 +1261,12 @@ const styles = StyleSheet.create({
   gatePill: { width: '48%', alignItems: 'center', gap: 6 },
   gateDot: { width: 7, height: 7, borderRadius: 4 },
   gatePillText: { color: '#D7C4F2', fontSize: 8, fontWeight: '600', flex: 1 },
-  footerNotice: { color: '#8F79A9', fontSize: 8, lineHeight: 13, paddingHorizontal: 13, paddingBottom: 14 },
+  footerNotice: { color: '#BCA6D5', fontSize: 12, lineHeight: 18, paddingHorizontal: 13, paddingBottom: 14 },
   sandboxFab: { position: 'absolute', right: 16, minHeight: 34, borderRadius: 13, borderWidth: 1, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6, elevation: 4 },
   sandboxLabel: { color: '#F3E8FF', fontSize: 9, fontWeight: '700' },
   bottomSwitcher: { marginHorizontal: 14, marginTop: 5, marginBottom: 3, minHeight: 61, borderRadius: 19, borderWidth: 1, alignItems: 'center', justifyContent: 'space-around', padding: 5 },
   modeButton: { minHeight: 49, minWidth: 91, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  modeLabel: { fontSize: 8, fontWeight: '700' },
+  modeLabel: { fontSize: 11, fontWeight: '700' },
   activeRideCard: { borderWidth: 1, borderRadius: 22, padding: 15, gap: 12 },
   segmentValue: { color: '#C6F932', fontSize: 15, fontWeight: '900' },
   progressTrack: { height: 6, borderRadius: 4, overflow: 'hidden' },

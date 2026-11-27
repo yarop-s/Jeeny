@@ -8,7 +8,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { RouteId, TerrainWeather } from '@/engine/physics';
+import {
+  ROUTES, SCOOTERS, assessScooter, walkAdjustedRoute,
+} from '@/src/engine/physics';
+import type { RouteId, TerrainWeather } from '@/src/engine/physics';
 
 export type Language = 'en' | 'ar';
 export type RiderMode = 'instant' | 'route' | 'trips';
@@ -28,6 +31,8 @@ export interface Booking {
   fareJod: number;
   status: 'booked' | 'cancelled' | 'started';
   createdAt: number;
+  walkAndSave: boolean;
+  reverseDirection: boolean;
 }
 
 export interface CompletedTrip {
@@ -36,6 +41,11 @@ export interface CompletedTrip {
   scooterId: string;
   feedback: RideFeedback;
   completedAt: number;
+  fareJod: number;
+  arrivalPercent: number;
+  incidentApproved: boolean;
+  incidentReported: boolean;
+  uphillPoints: number;
 }
 
 interface RideProgress {
@@ -48,6 +58,14 @@ interface RideProgress {
   feedback: RideFeedback | null;
   completedRideId: string | null;
   prepaid: boolean;
+  routeId: RouteId;
+  fareJod: number;
+  tripEnergyWh: number;
+  availableEnergyWh: number;
+  usableEnergyWh: number;
+  walkAndSave: boolean;
+  reverseDirection: boolean;
+  progress: number;
 }
 
 export interface RiderState {
@@ -66,6 +84,8 @@ export interface RiderState {
   claimedDeficitRideIds: string[];
   claimedParkingRideIds: string[];
   quizClaimed: boolean;
+  walkAndSave: boolean;
+  reverseDirection: boolean;
   ride: RideProgress;
 }
 
@@ -87,6 +107,8 @@ const INITIAL_STATE: RiderState = {
   claimedDeficitRideIds: [],
   claimedParkingRideIds: [],
   quizClaimed: false,
+  walkAndSave: false,
+  reverseDirection: false,
   ride: {
     status: 'idle',
     scooterId: null,
@@ -97,18 +119,29 @@ const INITIAL_STATE: RiderState = {
     feedback: null,
     completedRideId: null,
     prepaid: false,
+    routeId: 'A',
+    fareJod: 0,
+    tripEnergyWh: 0,
+    availableEnergyWh: 0,
+    usableEnergyWh: 1,
+    walkAndSave: false,
+    reverseDirection: false,
+    progress: 0,
   },
 };
 
 interface RiderContextValue {
   state: RiderState;
   hydrated: boolean;
+  storageError: string | null;
   setLanguage: (language: Language) => void;
   setRiderWeight: (weight: number) => void;
   setWeather: (weather: TerrainWeather) => void;
   setRoute: (routeId: RouteId) => void;
   setMode: (mode: RiderMode) => void;
   setRushHour: (rushHour: boolean) => void;
+  setWalkAndSave: (enabled: boolean) => void;
+  setReverseDirection: (reverse: boolean) => void;
   requestRide: (scooterId: string) => void;
   startAssignedRide: () => void;
   advanceRide: () => void;
@@ -123,6 +156,7 @@ interface RiderContextValue {
   claimDeficitReward: (rideId: string) => void;
   claimParkingReward: (rideId: string) => void;
   answerQuiz: (isCorrect: boolean) => void;
+  resetRide: () => void;
 }
 
 const RiderContext = createContext<RiderContextValue | null>(null);
@@ -131,9 +165,41 @@ function newId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function quotedFare(state: RiderState) {
+  const baseFare = state.rushHour ? 0.56 : 0.45;
+  const passFare = state.passType ? Number((baseFare * 0.6).toFixed(2)) : baseFare;
+  return state.walkAndSave ? Number((passFare * 0.7).toFixed(2)) : passFare;
+}
+
+export function plannedRoute(state: RiderState, routeId = state.routeId, walking = state.walkAndSave, reverse = state.reverseDirection) {
+  const route = walking
+    ? walkAdjustedRoute(ROUTES[routeId], state.weather === 'wet' ? 5 : 6)
+    : ROUTES[routeId];
+  return reverse ? { ...route, elevationGainM: 0 } : route;
+}
+
+function eligibleAssessment(state: RiderState, scooterId: string, routeId = state.routeId, walking = state.walkAndSave, reverse = state.reverseDirection) {
+  const scooter = SCOOTERS.find((item) => item.id === scooterId);
+  if (!scooter || state.brokenScooterIds.includes(scooter.id)) return null;
+  const result = assessScooter(scooter, plannedRoute(state, routeId, walking, reverse), state.riderWeightKg, state.weather);
+  return result.eligible ? result : null;
+}
+
+function isRideBusy(state: RiderState) {
+  return ['requested', 'evaluating', 'assigned', 'active'].includes(state.ride.status);
+}
+
 export function RiderProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<RiderState>(INITIAL_STATE);
+  const [state, setStoredState] = useState<RiderState>(INITIAL_STATE);
+  const stateRef = useRef(state);
+  const setState = useCallback((update: RiderState | ((current: RiderState) => RiderState)) => {
+    const next = typeof update === 'function' ? update(stateRef.current) : update;
+    stateRef.current = next;
+    setStoredState(next);
+  }, []);
   const [hydrated, setHydrated] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const writeQueue = useRef(Promise.resolve());
   const reservationLock = useRef(false);
   const passLock = useRef(false);
 
@@ -153,13 +219,14 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
               trips: Array.isArray(parsed.trips) ? parsed.trips : [],
             });
           } catch {
-            setState(INITIAL_STATE);
+            setStorageError('Saved data could not be read. Restart the app before making wallet changes.');
+            return;
           }
         }
         setHydrated(true);
       })
       .catch(() => {
-        if (mounted) setHydrated(true);
+        if (mounted) setStorageError('Local storage is unavailable. Restart the app to load your wallet safely.');
       });
     return () => {
       mounted = false;
@@ -168,9 +235,9 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (hydrated) {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => {
-        // Keep the in-memory ride usable if local storage becomes unavailable.
-      });
+      writeQueue.current = writeQueue.current
+        .then(() => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)))
+        .catch(() => setStorageError('Changes could not be saved to this device. Keep the app open and retry after storage is available.'));
     }
   }, [hydrated, state]);
 
@@ -190,7 +257,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setRoute = useCallback((routeId: RouteId) => {
-    setState((current) => ({ ...current, routeId }));
+    setState((current) => isRideBusy(current) ? current : ({ ...current, routeId, walkAndSave: false }));
   }, []);
 
   const setMode = useCallback((mode: RiderMode) => {
@@ -201,50 +268,100 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
     setState((current) => ({ ...current, rushHour }));
   }, []);
 
+  const setWalkAndSave = useCallback((enabled: boolean) => {
+    setState((current) => isRideBusy(current) ? current : ({ ...current, walkAndSave: enabled }));
+  }, []);
+
+  const setReverseDirection = useCallback((reverseDirection: boolean) => {
+    setState((current) => isRideBusy(current) ? current : ({ ...current, reverseDirection }));
+  }, []);
+
+  const recoveredRide = useCallback((current: RiderState) => {
+    const scooter = SCOOTERS.find((item) => item.id === current.ride.scooterId);
+    if (!scooter || current.ride.status !== 'active') return current;
+    const detour = assessScooter(scooter, ROUTES.B, current.riderWeightKg, current.weather);
+    if (!detour.eligible) return current;
+    return { ...current, ride: { ...current.ride, recovered: true, tripEnergyWh: Math.max(current.ride.tripEnergyWh, detour.tripEnergyWh) } };
+  }, []);
+
+  useEffect(() => {
+    const status = state.ride.status;
+    if (status !== 'requested' && status !== 'evaluating') return;
+    const timer = setTimeout(() => {
+      setState((current) => {
+        if (current.ride.status !== status) return current;
+        const valid = eligibleAssessment(current, current.ride.scooterId ?? '');
+        return { ...current, ride: { ...current.ride, status: !valid ? 'idle' : status === 'requested' ? 'evaluating' : 'assigned' } };
+      });
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [state.ride.status, setState]);
+
+  useEffect(() => {
+    if (state.ride.status !== 'active' || !hydrated) return;
+    const timer = setInterval(() => {
+      setState((current) => {
+        if (current.ride.status !== 'active') return current;
+        const progress = Math.min(1, current.ride.progress + 0.0125);
+        const assessment = eligibleAssessment(current, current.ride.scooterId ?? '', current.ride.routeId, current.ride.walkAndSave, current.ride.reverseDirection);
+        const recovered = !assessment && !current.ride.recovered ? recoveredRide(current) : current;
+        // If no safe detour exists, pause simulated progress instead of
+        // continuing to present an unsafe route as certified.
+        if (!assessment && !recovered.ride.recovered) return current;
+        return { ...recovered, ride: { ...recovered.ride, progress, segment: Math.min(3, Math.floor(progress * 3)) } };
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [state.ride.status, hydrated, setState, recoveredRide]);
+
   const requestRide = useCallback((scooterId: string) => {
+    if (!hydrated || storageError || isRideBusy(stateRef.current)) return;
+    const assessment = eligibleAssessment(stateRef.current, scooterId);
+    if (!assessment || stateRef.current.walletJod < quotedFare(stateRef.current)) return;
     setState((current) => ({
       ...current,
       ride: {
         ...INITIAL_STATE.ride,
-        status: 'evaluating',
+        status: 'requested',
         scooterId,
+        routeId: current.routeId,
+        fareJod: quotedFare(current),
+        tripEnergyWh: assessment.tripEnergyWh,
+        availableEnergyWh: assessment.availableEnergyWh,
+        usableEnergyWh: assessment.usableEnergyWh,
+        walkAndSave: current.walkAndSave,
+        reverseDirection: current.reverseDirection,
       },
     }));
-    setTimeout(() => {
-      setState((current) =>
-        current.ride.status === 'evaluating'
-          ? {
-              ...current,
-              ride: { ...current.ride, status: 'assigned' },
-            }
-          : current,
-      );
-    }, 900);
-  }, []);
+  }, [hydrated, storageError]);
 
   const startAssignedRide = useCallback(() => {
     setState((current) =>
-      current.ride.status === 'assigned'
+      current.ride.status === 'assigned' && !storageError &&
+      eligibleAssessment(current, current.ride.scooterId ?? '') &&
+      current.walletJod >= current.ride.fareJod
         ? {
             ...current,
+            walletJod: Number((current.walletJod - current.ride.fareJod).toFixed(2)),
             ride: { ...current.ride, status: 'active', segment: 0 },
           }
         : current,
     );
-  }, []);
+  }, [storageError]);
 
   const advanceRide = useCallback(() => {
-    setState((current) => ({
+    setState((current) => current.ride.status !== 'active' ? current : ({
       ...current,
       ride: {
         ...current.ride,
         segment: Math.min(3, current.ride.segment + 1),
+        progress: Math.min(1, current.ride.progress + 1 / 3 + 0.001),
       },
     }));
   }, []);
 
   const reportHill = useCallback(() => {
-    setState((current) => ({
+    setState((current) => current.ride.status !== 'active' ? current : ({
       ...current,
       ride: { ...current.ride, incidentReported: true },
     }));
@@ -252,7 +369,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
 
   const confirmHillReport = useCallback(() => {
     setState((current) => {
-      if (!current.ride.incidentReported || current.ride.incidentApproved) {
+      if (!current.ride.incidentReported || current.ride.incidentApproved || current.ride.status !== 'active' || storageError) {
         return current;
       }
       return {
@@ -261,27 +378,30 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
         ride: { ...current.ride, incidentApproved: true },
       };
     });
-  }, []);
+  }, [storageError]);
 
   const activateRecovery = useCallback(() => {
-    setState((current) => ({
-      ...current,
-      ride: { ...current.ride, recovered: true },
-    }));
-  }, []);
+    setState(recoveredRide);
+  }, [recoveredRide]);
 
   const finishRide = useCallback((feedback: RideFeedback) => {
     setState((current) => {
-      if (current.ride.status !== 'active' || !current.ride.scooterId) {
+      if (current.ride.status !== 'active' || !current.ride.scooterId || current.ride.progress < 1) {
         return current;
       }
       const tripId = newId('trip');
+      const uphillPoints = feedback === 'broken' || current.ride.reverseDirection || current.ride.walkAndSave ? 0 : 10;
       const trip: CompletedTrip = {
         id: tripId,
-        routeId: current.routeId,
+        routeId: current.ride.routeId,
         scooterId: current.ride.scooterId,
         feedback,
         completedAt: Date.now(),
+        fareJod: current.ride.fareJod,
+        arrivalPercent: Math.max(0, (current.ride.availableEnergyWh - current.ride.tripEnergyWh) / current.ride.usableEnergyWh * 100),
+        incidentApproved: current.ride.incidentApproved,
+        incidentReported: current.ride.incidentReported,
+        uphillPoints,
       };
       const nextRide: RideProgress = {
         ...current.ride,
@@ -292,7 +412,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       return {
         ...current,
         trips: [trip, ...current.trips],
-        rewardPoints: current.rewardPoints + (feedback === 'broken' ? 0 : 10),
+        rewardPoints: current.rewardPoints + uphillPoints,
         brokenScooterIds:
           feedback === 'broken'
             ? [...new Set([...current.brokenScooterIds, current.ride.scooterId])]
@@ -305,8 +425,11 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
   const reserveRoute = useCallback(
     (routeId: RouteId, fareJod: number) => {
       if (reservationLock.current) return false;
-      const existing = state.bookings.some((booking) => booking.status === 'booked');
-      if (existing || state.walletJod < fareJod || !hydrated) return false;
+      const latest = stateRef.current;
+      const existing = latest.bookings.some((booking) => booking.status === 'booked');
+      fareJod = quotedFare(latest);
+      const safe = SCOOTERS.some((scooter) => eligibleAssessment(latest, scooter.id, routeId));
+      if (existing || !safe || isRideBusy(latest) || latest.walletJod < fareJod || !hydrated || storageError) return false;
       reservationLock.current = true;
       setTimeout(() => {
         reservationLock.current = false;
@@ -317,6 +440,8 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
         fareJod,
         status: 'booked',
         createdAt: Date.now(),
+        walkAndSave: latest.walkAndSave,
+        reverseDirection: latest.reverseDirection,
       };
       setState((current) => ({
         ...current,
@@ -325,7 +450,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [hydrated, state.bookings, state.walletJod],
+    [hydrated, storageError],
   );
 
   const cancelBooking = useCallback((bookingId: string) => {
@@ -343,12 +468,17 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const startBooking = useCallback((bookingId: string, scooterId: string) => {
+    if (!hydrated || storageError) return;
     setState((current) => {
       const booking = current.bookings.find((item) => item.id === bookingId);
-      if (!booking || booking.status !== 'booked') return current;
+      if (!booking || booking.status !== 'booked' || isRideBusy(current)) return current;
+      const assessment = eligibleAssessment(current, scooterId, booking.routeId, booking.walkAndSave, booking.reverseDirection);
+      if (!assessment) return current;
       return {
         ...current,
         routeId: booking.routeId,
+        walkAndSave: booking.walkAndSave,
+        reverseDirection: booking.reverseDirection,
         bookings: current.bookings.map((item) =>
           item.id === bookingId ? { ...item, status: 'started' } : item,
         ),
@@ -357,16 +487,24 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
           status: 'active',
           scooterId,
           prepaid: true,
+          routeId: booking.routeId,
+          fareJod: booking.fareJod,
+          tripEnergyWh: assessment.tripEnergyWh,
+          availableEnergyWh: assessment.availableEnergyWh,
+          usableEnergyWh: assessment.usableEnergyWh,
+          walkAndSave: booking.walkAndSave,
+          reverseDirection: booking.reverseDirection,
         },
       };
     });
-  }, []);
+  }, [hydrated, storageError]);
 
   const buyPass = useCallback(
     (passType: Exclude<PassType, null>) => {
-      if (passLock.current || state.passType) return false;
+      const latest = stateRef.current;
+      if (passLock.current || latest.passType) return false;
       const cost = passType === 'weekly' ? 1.25 : 2.45;
-      if (state.walletJod < cost || !hydrated) return false;
+      if (latest.walletJod < cost || !hydrated || storageError) return false;
       passLock.current = true;
       setTimeout(() => {
         passLock.current = false;
@@ -378,7 +516,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       }));
       return true;
     },
-    [hydrated, state.passType, state.walletJod],
+    [hydrated, storageError],
   );
 
   const claimDeficitReward = useCallback((rideId: string) => {
@@ -386,7 +524,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       const trip = current.trips.find((item) => item.id === rideId);
       if (
         !trip ||
-        trip.feedback === 'broken' ||
+        trip.feedback === 'broken' || trip.routeId !== 'A' ||
         current.claimedDeficitRideIds.includes(rideId)
       ) {
         return current;
@@ -428,16 +566,23 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const resetRide = useCallback(() => {
+    setState((current) => current.ride.status === 'feedback' ? { ...current, ride: INITIAL_STATE.ride } : current);
+  }, []);
+
   const value = useMemo<RiderContextValue>(
     () => ({
       state,
       hydrated,
+      storageError,
       setLanguage,
       setRiderWeight,
       setWeather,
       setRoute,
       setMode,
       setRushHour,
+      setWalkAndSave,
+      setReverseDirection,
       requestRide,
       startAssignedRide,
       advanceRide,
@@ -452,16 +597,20 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       claimDeficitReward,
       claimParkingReward,
       answerQuiz,
+      resetRide,
     }),
     [
       state,
       hydrated,
+      storageError,
       setLanguage,
       setRiderWeight,
       setWeather,
       setRoute,
       setMode,
       setRushHour,
+      setWalkAndSave,
+      setReverseDirection,
       requestRide,
       startAssignedRide,
       advanceRide,
@@ -476,6 +625,7 @@ export function RiderProvider({ children }: { children: React.ReactNode }) {
       claimDeficitReward,
       claimParkingReward,
       answerQuiz,
+      resetRide,
     ],
   );
 
