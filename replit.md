@@ -60,6 +60,7 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 - Keep monetary state changes single-shot and check eligibility again before starting prepaid rides.
 - Keep both main ride modes non-scrolling; move complex confirmations into short secondary steps. Flexible-location amounts and station boundaries are configurable demo assumptions, never official Jeeny policy.
 - Native exports go in `/generated-artifacts/`, excluded from Git and publication.
+- Campus map controls, draft confirmation, editable A/B/C parking fixtures, occupancy rules, and verification limits are documented in `artifacts/mobile/docs/campus-map.md`. Parking is local and simulated; it does not grant staff approval or reinterpret the legacy operator-deficit reward.
 
 ## Pointers
 

@@ -203,7 +203,11 @@ async function finish(harness, feedback) {
   await harness.act('advanceRide');
   await harness.act('advanceRide');
   await harness.act('advanceRide');
-  await harness.act('finishRide', feedback);
+  const stop = rider.rideEndpoint(harness.value.state);
+  const parking = load('src/engine/parking.ts');
+  const zone = parking.parkingOptions(harness.value.state, rider.parkingDestination(harness.value.state))
+    .find((z) => z.usable && stop && parking.insideZone(stop, z));
+  await harness.act('finishRide', feedback, zone?.id);
 }
 
 (async () => {
@@ -439,7 +443,7 @@ async function finish(harness, feedback) {
     assert.equal(completed.deficitEligible, true);
   });
   await h.act('claimParkingReward', completed.id);
-  check('parking reward requires operator confirmation', () => assert.equal(h.value.state.rewardPoints, 10));
+  check('parking reward uses persisted simulated endpoint evidence', () => assert.equal(h.value.state.rewardPoints, 15));
   await h.act('confirmParking', completed.id);
   h.value.claimParkingReward(completed.id);
   h.value.claimParkingReward(completed.id);
@@ -912,13 +916,14 @@ async function finish(harness, feedback) {
   });
   await h.act('finishFreeRide', freeQuote.fareJod + .01);
   check('free ending rejects an unconfirmed total without charging', () => assert.equal(h.value.state.walletJod, 3.10));
-  await h.act('finishFreeRide', freeQuote.fareJod);
-  check('confirmed free ending charges only the unpaid amount and freezes the actual endpoint', () => {
-    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - freeQuote.fareJod));
-    assert.equal(h.value.state.ride.progress, 1);
-    assert.equal(h.value.state.ride.journey.destinationPoint.latitude, stoppedPrefix.at(-1).latitude);
+  await h.act('finishRide', 'smooth', 'parking-B', freeQuote.fareJod);
+  check('selecting a distant zone cannot teleport or settle a free ride', () => {
+    assert.equal(h.value.state.walletJod, 3.10);
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(h.value.state.ride.freeRideSettled, undefined);
   });
-  await h.act('finishRide', 'smooth');
+  // Safe breakdown keeps the real stopping point and does not claim approved parking.
+  await h.act('finishRide', 'broken', undefined, freeQuote.fareJod);
   const freeTrip = h.value.state.trips[0];
   const freeSaved = h.saved;
   h.destroy();
@@ -984,8 +989,7 @@ async function finish(harness, feedback) {
   await h.tick(1300);
   await h.act('startAssignedRide');
   await h.act('setSimulationPaused', true);
-  await h.act('finishFreeRide', .15);
-  await h.act('finishRide', 'smooth');
+  await h.act('finishRide', 'smooth', 'parking-A', .15);
   check('a free ride can start without a destination and end immediately without a second unlock', () => {
     assert.equal(h.value.state.walletJod, 3.10);
     assert.equal(h.value.state.trips[0].distanceKm, 0);
@@ -1040,25 +1044,24 @@ async function finish(harness, feedback) {
     await circuit.act('finishFreeRide', settledQuote.fareJod + .01);
     assert.equal(circuit.value.state.walletJod, 3.10);
     circuit.failSave = true;
-    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    await circuit.act('finishRide', 'smooth', 'parking-A', settledQuote.fareJod);
     check(`${completion} failed settlement save cannot expose feedback or lose the pending charge`, () => {
       assert.equal(circuit.value.state.ride.freeRideSettled, undefined);
       assert.equal(circuit.value.state.walletJod, 3.10);
     });
     circuit.failSave = false;
     await circuit.act('retryStorage');
-    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    await circuit.act('finishRide', 'smooth', 'parking-A', settledQuote.fareJod);
     const afterSettlement = circuit.saved;
     circuit.destroy();
     circuit = await fresh(afterSettlement);
-    await circuit.act('finishFreeRide', settledQuote.fareJod);
+    await circuit.act('finishRide', 'smooth', 'parking-A', settledQuote.fareJod);
     check(`${completion} settlement freezes actual circuit endpoint and collects usage exactly once`, () => {
-      assert.equal(circuit.value.state.ride.freeRideSettled, true);
+      assert.equal(circuit.value.state.trips.length, 1);
       assert.equal(circuit.value.state.walletJod, pricing.roundJod(3.25 - settledQuote.fareJod));
-      assert.equal(circuit.value.state.ride.paidJod, settledQuote.fareJod);
-      assert.equal(circuit.value.state.ride.fareJod, settledQuote.fareJod);
-      assert.ok(streets.metres(circuit.value.state.ride.journey.destinationPoint, actualEndpoint) < .01);
-      assert.ok(Math.abs(circuit.value.state.ride.journey.distanceKm - fullRoute.distanceKm) < .000001);
+      assert.equal(circuit.value.state.trips[0].fareJod, settledQuote.fareJod);
+      assert.ok(streets.metres(circuit.value.state.trips[0].journey.destinationPoint, actualEndpoint) < .01);
+      assert.ok(Math.abs(circuit.value.state.trips[0].journey.distanceKm - fullRoute.distanceKm) < .000001);
     });
     await circuit.act('finishRide', 'smooth');
     await circuit.act('finishRide', 'smooth');
@@ -1074,6 +1077,134 @@ async function finish(harness, feedback) {
     });
     circuit.destroy();
   }
+  // Campus parking uses the actual simulated endpoint and one atomic persisted completion.
+  const parking = load('src/engine/parking.ts');
+  h = await fresh();
+  await assigned(h);
+  await h.act('startAssignedRide');
+  await h.act('setSimulationPaused', true);
+  const departureWallet = h.value.state.walletJod;
+  await h.act('finishRide', 'smooth', 'parking-B');
+  check('selecting a polygon alone never confirms parking or teleports', () => {
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(h.value.state.walletJod, departureWallet);
+    assert.equal(h.value.state.scooterPositions.B, undefined);
+  });
+  await h.act('advanceRide'); await h.act('advanceRide'); await h.act('advanceRide');
+  h.failSave = true;
+  await h.act('finishRide', 'smooth', 'parking-B');
+  check('failed parking save leaves inventory rewards and trip history unchanged', () => {
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(h.value.state.rewardPoints, 0);
+    assert.equal(parking.parkingInventory(h.value.state).find((z) => z.id === 'parking-B').count, 4);
+    assert.ok(h.value.storageError);
+  });
+  h.failSave = false;
+  await h.act('retryStorage');
+  h.value.finishRide('smooth', 'parking-B'); h.value.finishRide('smooth', 'parking-B');
+  await h.settle();
+  const parkedId = h.value.state.trips[0].id;
+  check('duplicate parking completion commits one arrival and one reward', () => {
+    assert.equal(h.value.state.trips.length, 1);
+    assert.equal(h.value.state.rewardPoints, 10);
+    assert.equal(h.value.state.trips[0].parking.zoneId, 'parking-B');
+    assert.equal(parking.parkingInventory(h.value.state).find((z) => z.id === 'parking-B').count, 5);
+  });
+  const parkedState = h.saved; h.destroy(); h = await fresh(parkedState);
+  check('parking evidence and full occupancy hydrate successfully without storage errors', () => {
+    assert.equal(h.value.hydrated, true); assert.equal(h.value.storageError, null);
+    assert.equal(parking.parkingInventory(h.value.state).find((z) => z.id === 'parking-B').status, 'full');
+    assert.equal(h.value.state.trips[0].parking.zoneId, 'parking-B');
+  });
+  await h.act('claimParkingReward', parkedId); await h.act('claimParkingReward', parkedId);
+  assert.equal(h.value.state.rewardPoints, 15);
+  await h.act('swapDirection'); await assigned(h); await h.act('startAssignedRide'); await h.act('startAssignedRide');
+  check('subsequent ride removes origin-zone occupancy exactly once', () => {
+    assert.equal(parking.parkingInventory(h.value.state).find((z) => z.id === 'parking-B').count, 4);
+  });
+  h.destroy();
+  // Another unit now occupies the last place. Commit must reject stale capacity.
+  const fullState = JSON.parse(JSON.stringify(parkedState));
+  fullState.ride = { ...fullState.ride, status: 'active', scooterId: 'B', progress: 1,
+    routeId: 'A', walkAndSave: false, reverseDirection: false, request: { id: 'capacity-race', scooterId: 'B', journey: fullState.trips[0].journey },
+    journey: fullState.trips[0].journey };
+  fullState.scooterPositions.A = { ...journey.campusPlace('SHAFA'), placeId: 'SHAFA', updatedAt: 1 };
+  fullState.trips = []; fullState.rewardPoints = 0;
+  h = await fresh(fullState);
+  await h.act('finishRide', 'smooth', 'parking-B');
+  check('capacity is rechecked at commit and a full zone cannot overflow', () => {
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(parking.parkingInventory(h.value.state).find((z) => z.id === 'parking-B').count, 5);
+    assert.equal(rider.previewParking(h.value.state, 'parking-B'), null);
+  });
+  h.destroy();
+  h = await fresh();
+  await assigned(h); await h.act('startAssignedRide');
+  await h.act('setSimulationPaused', true);
+  await h.act('advanceRide'); await h.act('advanceRide'); await h.act('advanceRide');
+  const beforeParkingTravel = rider.rideEndpoint(h.value.state);
+  const movement = rider.previewParking(h.value.state, 'parking-A');
+  assert.ok(movement && !movement.arrived && movement.movement);
+  const travelQuote = movement.movement.quote.fareJod;
+  const walletBeforeParkingTravel = h.value.state.walletJod;
+  await h.act('travelToParking', 'parking-A', travelQuote + .01);
+  check('parking travel refuses a stale price without changing geometry or wallet', () => {
+    assert.equal(h.value.state.walletJod, walletBeforeParkingTravel);
+    assert.ok(streets.metres(rider.rideEndpoint(h.value.state), beforeParkingTravel) < .01);
+    assert.equal(h.value.state.ride.parkingTarget, undefined);
+  });
+  await h.act('travelToParking', 'parking-A', travelQuote);
+  check('confirmed parking travel preserves the real endpoint and intended destination', () => {
+    assert.equal(h.value.state.ride.parkingTarget, 'parking-A');
+    assert.ok(h.value.state.ride.progress < 1);
+    assert.ok(streets.metres(rider.rideEndpoint(h.value.state), beforeParkingTravel) < .01);
+    assert.ok(streets.metres(h.value.state.ride.intendedDestinationPoint, journey.campusPlace('SHAFA')) < .01);
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(rider.plannedRoute(h.value.state).available, true);
+  });
+  await h.act('finishRide', 'smooth', 'parking-A');
+  assert.equal(h.value.state.trips.length, 0);
+  await h.act('advanceRide'); await h.act('advanceRide'); await h.act('advanceRide');
+  await h.act('finishRide', 'smooth', 'parking-A');
+  check('connected parking continuation completes only after simulated arrival', () => {
+    assert.equal(h.value.state.trips.length, 1);
+    assert.equal(h.value.state.trips[0].parking.zoneId, 'parking-A');
+    assert.ok(streets.metres(h.value.state.scooterPositions.B, journey.campusPlace('ASU')) < .01);
+  });
+  h.destroy();
+  h = await fresh({ walletJod: 3.25, trips: [{ id: 'old-no-evidence', parkingApproved: false, feedback: 'smooth', eligibleAtCompletion: true, destinationZone: 'SHAFA' }] });
+  await h.act('confirmParking', 'old-no-evidence'); await h.act('claimParkingReward', 'old-no-evidence');
+  check('legacy station names never fabricate parking evidence or new reward eligibility', () => {
+    assert.equal(h.value.storageError, null); assert.equal(h.value.state.trips[0].parkingApproved, false);
+    assert.equal(h.value.state.trips[0].parking, undefined); assert.equal(h.value.state.rewardPoints, 0);
+  });
+  h.destroy();
+  h = await fresh({ walletJod: .15 });
+  await h.act('setFreeRide', true);
+  await h.act('requestRide', 'B', .15); await h.tick(1300); await h.act('startAssignedRide');
+  await h.act('advanceRide'); await h.act('setSimulationPaused', true);
+  const unsafeStop = rider.rideEndpoint(h.value.state);
+  const outstanding = rider.freeRideQuote(h.value.state).fareJod;
+  await h.act('finishRide', 'broken', undefined, outstanding);
+  assert.equal(h.value.state.trips.length, 0);
+  h.failSave = true;
+  await h.act('reportActiveBreakdown');
+  assert.equal(h.value.state.brokenScooterIds.length, 0);
+  h.failSave = false; await h.act('retryStorage');
+  await h.act('reportActiveBreakdown'); await h.act('reportActiveBreakdown');
+  await h.act('setSimulationPaused', false); await h.act('advanceRide'); await h.tick(4000);
+  check('unsettled breakdowns can be reported safely without negative balance or unsafe movement', () => {
+    assert.equal(h.value.state.walletJod, 0);
+    assert.equal(h.value.state.trips.length, 0);
+    assert.equal(h.value.state.rewardPoints, 0);
+    assert.equal(h.value.state.incidents.length, 1);
+    assert.equal(h.value.state.incidents[0].status, 'service-required');
+    assert.equal(h.value.state.simulationPaused, true);
+    assert.equal(h.value.state.brokenScooterIds.length, 1);
+    assert.equal(h.value.state.brokenScooterIds[0], 'B');
+    assert.ok(streets.metres(rider.rideEndpoint(h.value.state), unsafeStop) < .01);
+  });
+  h.destroy();
   console.log(`\n${checks} rider-flow checks passed.`);
 })().catch((error) => {
   console.error(error);

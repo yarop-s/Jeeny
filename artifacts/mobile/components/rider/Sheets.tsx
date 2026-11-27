@@ -104,7 +104,7 @@ export function PassContent({ notify }: { notify: (m: string) => void }) {
 export function RewardsContent({ notify }: { notify: (m: string) => void }) {
   const c = useColors();
   const { t, ar, align, placeName } = useCopy();
-  const { state, claimDeficitReward, claimParkingReward, confirmParking, answerQuiz } = useRider();
+  const { state, claimDeficitReward, claimParkingReward, answerQuiz } = useRider();
   const [tab, setTab] = useState<'benefits' | 'trips' | 'quiz'>('benefits');
   const [page, setPage] = useState(0);
   const pages = Math.max(1, state.trips.length);
@@ -143,8 +143,8 @@ export function RewardsContent({ notify }: { notify: (m: string) => void }) {
               </Text>
               {trip.uphillPoints ? <Pill tone="success">{ar ? '+10 صعود' : '+10 hill trip'}</Pill> : null}
               <View style={styles.rowWrap}>
-                <Button compact variant="outline" testID={`claim-zone-reward-${trip.id}`} disabled={!trip.deficitEligible || zoneClaimed || broken} onPress={() => claimDeficitReward(trip.id)} label={zoneClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : (ar ? 'منطقة A · +10' : 'Zone A · +10')} style={styles.flex} />
-                <Button compact variant="outline" testID={`${trip.parkingApproved ? 'claim' : 'check'}-parking-reward-${trip.id}`} disabled={broken || parkClaimed} onPress={() => (trip.parkingApproved ? claimParkingReward(trip.id) : confirmParking(trip.id))} label={parkClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : trip.parkingApproved ? (ar ? 'موقف · +5' : 'Parking · +5') : (ar ? 'تحقق من الموقف' : 'Check parking')} style={styles.flex} />
+                <Button compact variant="outline" testID={`claim-zone-reward-${trip.id}`} disabled={!trip.deficitEligible || zoneClaimed || broken} onPress={() => claimDeficitReward(trip.id)} label={zoneClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : (ar ? 'طلب المشغّل القديم · +10' : 'Legacy operator request · +10')} style={styles.flex} />
+                <Button compact variant="outline" testID={`claim-parking-reward-${trip.id}`} disabled={broken || parkClaimed || !trip.parkingApproved} onPress={() => claimParkingReward(trip.id)} label={parkClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : trip.parking ? (ar ? 'موقف محاكى · +5' : 'Simulated parking · +5') : trip.parkingApproved ? (ar ? 'اعتماد محفوظ سابقاً · +5' : 'Previously recorded approval · +5') : (ar ? 'لا دليل موقف مسجل' : 'No recorded parking evidence')} style={styles.flex} />
               </View>
               {broken ? <Text style={[styles.small, { color: c.danger, textAlign: align }]}>{ar ? 'الرحلات المتعطلة غير مؤهلة.' : 'Broken rides are not eligible.'}</Text> : null}
             </Card>

@@ -1,5 +1,5 @@
 - [TerrainFit scope and calibration](terrainfit-scope.md) — Preserve the slide-reference energy model; mobile is rider-only, without the reference site's judge or operator dashboards.
 - [Persistence verification](persistence-verification.md) — Completed loading does not imply a successful load; wallet tests must also rule out storage errors.
 - [Expo preview refresh](expo-preview-refresh.md) — Contract edits can leave stale hook identities in Fast Refresh; distinguish hot-session errors from cold-load failures.
-- [Browser test prerequisites](browser-test-prerequisites.md) — Downloaded Chromium still needs Nix shared libraries; Mesa alone does not provide its GBM dependency.
+- [Browser test prerequisites](browser-test-prerequisites.md) — Chromium needs separate Nix libraries; remote key commands can leave physical-key delivery unverified.
 - [Terrain modeling authorization](terrain-provenance.md) — Unsupported streets intentionally fail terrain checks; preserve paid terms rather than invent elevations to keep them eligible.

@@ -7,7 +7,6 @@ import { snapshotRoute, journeyRoute, walkingJourney, type JourneySnapshot } fro
 import type { FareQuote } from '@/src/engine/pricing';
 
 const STATE_KEY = 'jeeny-terrainfit-state-v1';
-const APPROVED_PARKING_ZONES = new Set(['ASU', 'SHAFA']);
 const OPERATOR_REQUESTED_ZONE_A_DEFICIT = true;
 
 export interface RideRequestSnapshot {
@@ -146,7 +145,7 @@ export const mockTerrainFitService = {
   async confirmParking(trip: CompletedTrip) {
     return trip.feedback !== 'broken' &&
       trip.eligibleAtCompletion &&
-      APPROVED_PARKING_ZONES.has(trip.destinationZone);
+      !!trip.parking && trip.parkingApproved;
   },
 
   async checkZoneADeficitRequest(routeId: RouteId, reverse: boolean, walkAndSave: boolean) {

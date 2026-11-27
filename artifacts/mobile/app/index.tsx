@@ -18,6 +18,9 @@ import type { SheetKind } from '@/components/rider/Sheets';
 import { PassContent, RewardsContent } from '@/components/rider/Sheets';
 import { FeeModal } from '@/components/rider/FeeModal';
 import { ReportModal } from '@/components/rider/ReportModal';
+import { ParkingModal } from '@/components/rider/ParkingModal';
+import { parkingOptions } from '@/src/engine/parking';
+import { parkingDestination } from '@/src/state/RiderContext';
 import { previewDropOffX, rx, sx, totalOf, useRiderX } from '@/components/rider/contract';
 import type { DropOffPreview } from '@/components/rider/contract';
 
@@ -38,6 +41,11 @@ export default function RiderHome() {
   const insets = useSafeAreaInsets();
   const { height: winH } = useWindowDimensions();
   const { t, ar, align, placeName } = useCopy();
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    document.documentElement.dir = ar ? 'rtl' : 'ltr';
+    document.documentElement.lang = ar ? 'ar' : 'en';
+  }, [ar]);
   const rider = useRiderX();
   const {
     state, hydrated, storageError, retryStorage, setLanguage, setMode, setPickup, setDestination, swapDirection, resetRide,
@@ -52,6 +60,7 @@ export default function RiderHome() {
   const [screen, setScreen] = useState<Screen>('main');
   const [pickMode, setPickMode] = useState<PickMode>(null);
   const [review, setReview] = useState<Review>(null);
+  const [parkingFeedback, setParkingFeedback] = useState<RideFeedback | null>(null);
   const [reportTrip, setReportTrip] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -66,7 +75,7 @@ export default function RiderHome() {
 
   // Pause the simulation while backgrounded; resume only if no stop/fee step holds it paused.
   const holdPause = useRef(false);
-  holdPause.current = pickMode === 'dropoff' || (review !== null && review.kind !== 'request' && review.kind !== 'free') || (model.ride.status === 'active' && model.ride.progress >= 1);
+  holdPause.current = parkingFeedback !== null || pickMode === 'dropoff' || (review !== null && review.kind !== 'request' && review.kind !== 'free') || (model.ride.status === 'active' && model.ride.progress >= 1);
   const pauseRef = useRef(setSimulationPaused);
   pauseRef.current = setSimulationPaused;
   useEffect(() => {
@@ -112,36 +121,39 @@ export default function RiderHome() {
     if (!preview) { notify(t('noRouteThere')); return; }
     setReview({ kind: 'dropoff', preview });
   };
-  const pickStation = (mode: 'pickup' | 'destination', id: PlaceId) => {
-    if (pickMode === 'dropoff') { openDropPreview(campusPlace(id)); return; }
-    if (mode === 'pickup') setPickup(id); else { if (st.freeRide) setFreeRide?.(false); setDestination(id); }
+  const pickStation = async (mode: 'pickup' | 'destination', id: PlaceId) => {
+    if (pickMode === 'dropoff') { openDropPreview(campusPlace(id)); return true; }
+    const unchanged = mode === 'pickup' ? state.originId === id && !st.originPoint : state.destinationId === id && !st.destinationPoint;
+    const ok = unchanged || await (mode === 'pickup' ? setPickup(id) : setDestination(id));
+    if (!ok) { notify(t('actionFailed')); return false; }
     setPickMode(null);
     notify(mode === 'pickup' ? t('pickupSet') : t('destSet'));
+    return true;
   };
-  const pickCoordinate = (mode: 'pickup' | 'destination', point: MapCoordinate) => {
-    if (pickMode === 'dropoff') { openDropPreview(point); return; }
-    if (!setCustomPoint) { notify(t('noRouteThere')); return; }
-    if (mode === 'destination' && st.freeRide) setFreeRide?.(false);
-    void setCustomPoint(mode, point).then((ok) => {
-      if (ok) { setPickMode(null); notify(mode === 'pickup' ? t('pickupSet') : t('destSet')); }
-      else notify(t('noRouteThere'));
-    });
+  const pickCoordinate = async (mode: 'pickup' | 'destination', point: MapCoordinate) => {
+    if (pickMode === 'dropoff') { openDropPreview(point); return true; }
+    if (!setCustomPoint) { notify(t('noRouteThere')); return false; }
+    const ok = await setCustomPoint(mode, point);
+    if (ok) { setPickMode(null); notify(mode === 'pickup' ? t('pickupSet') : t('destSet')); }
+    else notify(t('noRouteThere'));
+    return ok;
   };
   const cancelPick = () => {
     if (pickMode === 'dropoff') setSimulationPaused?.(false);
     setPickMode(null);
   };
-  const swap = () => { swapDirection(); notify(t('swapped')); };
+  const swap = () => { cancelPick(); swapDirection(); notify(t('swapped')); };
 
   // ---- Fee / confirmation flows ----
   const openRequest = (unitId: string) => { if (st.freeRide) setFreeRide?.(false); setReview({ kind: 'request', unitId }); };
   const openFree = () => {
     if (!model.freeBest || !setFreeRide) return;
+    setPickMode(null);
     setFreeRide(true);
     setReview({ kind: 'free', unitId: model.freeBest.scooter.id });
   };
   const openChangeDrop = () => { setSimulationPaused?.(true); setPickMode('dropoff'); setMenuOpen(false); };
-  const openEndFree = () => { setSimulationPaused?.(true); setReview({ kind: 'endFree' }); };
+  const openEndFree = () => { setSimulationPaused?.(true); setParkingFeedback('smooth'); };
   const closeReview = () => {
     const kind = review?.kind;
     setReview(null);
@@ -168,9 +180,12 @@ export default function RiderHome() {
     return ok;
   };
   const giveFeedback = (f: RideFeedback) => {
-    finishRide(f);
-    setSimulationPaused?.(false);
-    notify(f === 'broken' ? t('savedBroken') : t('savedSmooth'));
+    if (f === 'broken') {
+      void finishRide(f).then((ok) => notify(ok ? t('savedBroken') : t('actionFailed')));
+    } else {
+      setSimulationPaused?.(true);
+      setParkingFeedback(f);
+    }
   };
 
   // ---- Responsive, non-scrolling layout ----
@@ -380,17 +395,12 @@ export default function RiderHome() {
                 onScooterPress={openPassport}
                 onPickStation={pickStation}
                 onPickCoordinate={pickCoordinate}
+                onCancelPick={cancelPick}
+                onBeginPick={startPick}
+                parkingZones={parkingOptions(state, parkingDestination(state))}
               />
-              {pickMode ? (
-                <View style={[styles.pickBanner, { backgroundColor: pickMode === 'dropoff' ? c.magenta : c.purple }]} accessibilityLiveRegion="polite">
-                  <MapPin size={15} color={c.white} />
-                  <Text numberOfLines={2} style={[styles.pickText, styles.flex]}>{pickMode === 'pickup' ? t('tapMapPickup') : pickMode === 'dropoff' ? t('tapMapDrop') : t('tapMapDest')}</Text>
-                  <Pressable accessibilityRole="button" accessibilityLabel={t('cancel')} testID="map-select-cancel" onPress={cancelPick} hitSlop={8} style={styles.pickClose}>
-                    <X size={16} color={c.white} />
-                  </Pressable>
-                </View>
-              ) : (
-                <View pointerEvents="none" style={[styles.distPill, { backgroundColor: c.card }]} accessibilityLiveRegion="polite">
+              {!pickMode ? (
+                <View pointerEvents="none" style={[styles.distPill, { backgroundColor: c.card, bottom: mapH < 160 ? 70 : 20 }]} accessibilityLiveRegion="polite">
                   {model.calculatingRoute ? (
                     <Text testID="route-calculating" style={[styles.distLabel, { color: c.mutedForeground }]}>{t('calculatingRoute')}</Text>
                   ) : freeIdle ? (
@@ -403,7 +413,7 @@ export default function RiderHome() {
                     </Num>
                   ) : <Text testID="route-unavailable" style={[styles.distLabel, { color: c.danger }]}>{t('routeUnavailable')}</Text>}
                 </View>
-              )}
+              ) : null}
               </View>
               <TerrainLegend route={model.route} arabic={ar} />
             </View>
@@ -422,7 +432,7 @@ export default function RiderHome() {
             </View>
 
             {/* Ride card fills the remaining space; never scrolls */}
-            <View style={[styles.flex, styles.cardSlot]}>
+            <View pointerEvents={pickMode ? 'none' : 'auto'} accessibilityElementsHidden={!!pickMode} style={[styles.flex, styles.cardSlot, pickMode && { opacity: 0.45 }]}>
               {ride.status === 'feedback' ? (
                 <View style={[styles.banner, { backgroundColor: c.successSoft }]}>
                   <Text numberOfLines={2} style={[styles.muted, styles.flex, { color: c.success, textAlign: align }]}>{ride.feedback === 'broken' ? t('savedBroken') : t('savedSmooth')}</Text>
@@ -471,6 +481,7 @@ export default function RiderHome() {
         {...reviewProps}
       />
       <ReportModal tripId={reportTrip} onClose={() => setReportTrip(null)} reducedMotion={reducedMotion} />
+      <ParkingModal visible={parkingFeedback !== null} feedback={parkingFeedback ?? 'smooth'} notify={notify} onClose={() => { setParkingFeedback(null); setSimulationPaused?.(false); }} />
       <RiderSheet kind={sheet} passportId={passportId} onClose={() => setSheet(null)} notify={notify} reducedMotion={reducedMotion} />
     </View>
   );

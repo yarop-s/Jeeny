@@ -45,9 +45,9 @@ function streetGraph(roads = CAMPUS_STREETS) {
   return result;
 }
 
-function nearestNode(point: StreetPoint, graph: StreetNode[]) {
+function nearestNode(point: StreetPoint, graph: StreetNode[], toleranceMetres = 150) {
   let best = -1;
-  let bestDistance = 150; // No invented access road to distant/disconnected points.
+  let bestDistance = toleranceMetres; // No invented access road to distant/disconnected points.
   graph.forEach((node, index) => {
     const distance = metres(point, node);
     if (distance < bestDistance) { best = index; bestDistance = distance; }
@@ -55,9 +55,9 @@ function nearestNode(point: StreetPoint, graph: StreetNode[]) {
   return best;
 }
 
-export function snapToStreet(point: StreetPoint): StreetPoint {
+export function snapToStreet(point: StreetPoint, toleranceMetres = 150): StreetPoint {
   const graph = streetGraph();
-  const index = nearestNode(point, graph);
+  const index = nearestNode(point, graph, toleranceMetres);
   return index < 0 ? point : { latitude: graph[index].latitude, longitude: graph[index].longitude };
 }
 

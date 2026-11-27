@@ -416,6 +416,9 @@ export function ActiveRideCard({ model, notify, onChangeDrop, onEndFree, onFeedb
             <IconAction testID="report-hidden-hill" label={t('reportHill')} disabled={ride.incidentReported || ride.progress <= 0} onPress={() => { reportHill(); notify(t('hillSaved')); }}>
               <Mountain size={18} color={c.white} />
             </IconAction>
+            {!free ? <IconAction testID="safe-stop" label={ar ? 'توقف آمن أو أبلغ عن عطل' : 'Safe stop or report breakdown'} onPress={onEndFree}>
+              <TriangleAlert size={18} color={c.white} />
+            </IconAction> : null}
             {free ? (
               <IconAction testID="choose-stop" label={t('chooseStop')} onPress={onChangeDrop}>
                 <MapPinned size={18} color={c.white} />

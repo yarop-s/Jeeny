@@ -25,6 +25,8 @@ export interface ResolvedJourney extends TerrainRoute {
   walkingGeometry: MapCoordinate[];
 }
 export interface ScooterPosition extends MapCoordinate {
+  /** Null means a recorded safe/breakdown stop, not occupancy of an approved demo space. */
+  parkingZoneId?: 'parking-A' | 'parking-B' | 'parking-C' | null;
   placeId: PlaceId;
   updatedAt: number;
 }
@@ -91,12 +93,16 @@ export function endpoint(state: { originId: PlaceId; destinationId: PlaceId; ori
   return which === 'pickup' ? state.originPoint ?? campusPlace(state.originId) : state.destinationPoint ?? campusPlace(state.destinationId);
 }
 
+/** Maximum free-point snap to a bundled street node, in metres (editable demo tolerance). */
+export const POINT_SNAP_TOLERANCE_M = 150;
 export function supportedPoint(point: MapCoordinate): MapCoordinate | null {
   if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude) ||
       Math.abs(point.latitude) > 85 || Math.abs(point.longitude) > 180) return null;
-  const snapped = snapToStreet(point);
+  const snapped = snapToStreet(point, POINT_SNAP_TOLERANCE_M);
   // snapToStreet returns the original point outside coverage; require an actual connected path.
-  return metres(point, snapped) <= 150 && CAMPUS_PLACES.some((p) => (campusStreetPath(snapped, p)?.length ?? 0) > 1) ? snapped : null;
+  return metres(point, snapped) <= POINT_SNAP_TOLERANCE_M &&
+    metres(snapped, snapToStreet(snapped)) < 0.01 &&
+    CAMPUS_PLACES.some((p) => (campusStreetPath(snapped, p)?.length ?? 0) > 1) ? snapped : null;
 }
 
 /** Exact geodesic prefix and interpolated point, shared by movement and stop receipts. */
