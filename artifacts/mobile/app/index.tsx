@@ -280,6 +280,10 @@ export default function RiderHome() {
                 <Text style={[styles.chipText, { color: c.magenta }]}>{t('languageValue')}</Text>
               </Pressable>
               <View style={[styles.divider, { backgroundColor: c.border }]} />
+              <Pressable accessibilityRole="menuitem" accessibilityState={{ disabled: model.busy }} disabled={model.busy} testID="menu-reset-demo" onPress={() => { setAccountOpen(false); setSheet('info'); }} style={[styles.menuItemSmall, { opacity: model.busy ? 0.4 : 1 }]}>
+                <Info size={15} color={c.mutedForeground} />
+                <Text style={[styles.footerText, { color: c.mutedForeground, textAlign: align }]}>{t('resetDemo')}</Text>
+              </Pressable>
               <Pressable accessibilityRole="menuitem" testID="open-info" onPress={() => { setAccountOpen(false); setSheet('info'); }} style={({ pressed }) => [styles.menuItemSmall, { backgroundColor: pressed ? c.purpleSoft : 'transparent' }]}>
                 <Info size={15} color={c.mutedForeground} />
                 <Text style={[styles.footerText, { color: c.mutedForeground, textAlign: align }]}>{t('about')}</Text>

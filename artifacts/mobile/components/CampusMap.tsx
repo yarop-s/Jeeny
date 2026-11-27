@@ -8,6 +8,7 @@ import { CAMPUS_STREETS, metres } from '@/src/engine/campusStreets';
 import { useColors } from '@/hooks/useColors';
 import { CAMPUS_PLACES, MAP_CENTER, POINT_SNAP_TOLERANCE_M, supportedPoint } from '@/src/engine/journey';
 import type { MapCoordinate, PlaceId } from '@/src/engine/journey';
+import { fleetMarkerLabels } from './fleetMarkers';
 import { terrainSegments, type TerrainProfile } from '@/src/engine/terrain';
 import {
   exceedsSlop, fitViewport, fromUnit, lerpViewport, panBy, pinchStep, rasterZoom, tileGrid, toUnit, touchSummary, unitAt,
@@ -628,6 +629,8 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   if (ctx.originPoint) pins.push({ mode: 'pickup', point: ctx.originPoint, color: c.success });
   if (ctx.destinationPoint) pins.push({ mode: 'destination', point: ctx.destinationPoint, color: c.magenta });
   const staticScooters = ctx.movingScooterPoint && ctx.movingScooterId ? ctx.scooters.filter((sc) => sc.id !== ctx.movingScooterId) : ctx.scooters;
+  const scooterLabels = fleetMarkerLabels(staticScooters.map((sc) => ({ ...sc, point: toScreen(sc) }))
+    .filter(({ point }) => point.x >= 0 && point.x <= size.w && point.y >= 0 && point.y <= size.h), size, CAMPUS_PLACES.map(toScreen));
   const stationCallout = callout?.kind === 'station' ? CAMPUS_PLACES.find((p) => p.id === callout.id) : null;
   const zoneCallout = callout?.kind === 'parking' ? zones.find((zn) => zn.zone.id === callout.id) : null;
   const draftPoint = draft ? (draft.kind === 'station' ? draft.point : draft.snapped ?? draft.raw) : null;
@@ -791,8 +794,14 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
         );
       })() : null}
 
-      {size.w ? staticScooters.map((sc) => {
-        const p = toScreen(sc);
+      {size.w ? <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width={size.w} height={size.h}>
+        {scooterLabels.map((sc) => <G key={sc.id}>
+          <Line x1={sc.point.x} y1={sc.point.y} x2={sc.label.x} y2={sc.label.y} stroke={c.magenta} strokeWidth={1} />
+          <Circle cx={sc.point.x} cy={sc.point.y} r={2} fill={c.magenta} />
+        </G>)}
+      </Svg> : null}
+      {size.w ? scooterLabels.map((sc) => {
+        const p = sc.label;
         return (
           <Pressable
             key={sc.id}
@@ -801,7 +810,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
             testID={`map-scooter-${sc.id.toLowerCase()}`}
             onPress={guarded(() => ctx.onScooterPress(sc.id))}
             hitSlop={8}
-            style={[styles.scooter, { left: p.x - 16, top: p.y - 34, backgroundColor: c.magenta }]}
+            style={[styles.scooter, { left: p.x - 16, top: p.y - 14, backgroundColor: c.magenta }]}
           >
             <Bike size={14} color={c.white} />
             <Text style={styles.scooterId}>{sc.id}</Text>
@@ -893,7 +902,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
           <View style={[styles.legendStation, { borderColor: c.purple }]} />
           <Text style={[styles.legendText, { color: c.slateSoft }]}>{labels.stations}</Text>
           <View style={[styles.legendScooter, { backgroundColor: c.magenta }]} />
-          <Text style={[styles.legendText, { color: c.slateSoft }]}>{s.scooter}</Text>
+          <Text style={[styles.legendText, { color: c.slateSoft }]}>{rtl ? 'أسطول محاكى' : 'Demo fleet'}</Text>
           {zones.length ? (
             <>
               <View style={[styles.legendZone, { borderColor: c.success, backgroundColor: c.successSoft }]} />

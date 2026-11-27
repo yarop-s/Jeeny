@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Award, BatteryMedium, Check, Info, MapPin, ShieldCheck, Ticket, X } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
-import { SCOOTERS } from '@/src/engine/physics';
+import { currentFleet, fleetStatus } from '@/src/engine/fleet';
 import { hasActivePass, useRider } from '@/src/state/RiderContext';
 import { Button, Num, Pill, dirProps, jod, useCopy } from './kit';
 
@@ -32,7 +32,7 @@ export function RiderSheet({ kind, passportId, onClose, notify, reducedMotion }:
             {kind === 'pass' ? <PassContent notify={notify} /> : null}
             {kind === 'rewards' ? <RewardsContent /> : null}
             {kind === 'passport' ? <PassportContent id={passportId} /> : null}
-            {kind === 'info' ? <InfoContent /> : null}
+             {kind === 'info' ? <InfoContent notify={notify} /> : null}
           </ScrollView>
         </View>
       </View>
@@ -125,8 +125,9 @@ function PassportContent({ id }: { id: string }) {
   const c = useColors();
   const { t, ar, align, placeName } = useCopy();
   const { state } = useRider();
-  const scooter = SCOOTERS.find((s) => s.id === id) ?? SCOOTERS[0];
-  const broken = state.brokenScooterIds.includes(scooter.id);
+  const scooter = currentFleet(state).find((s) => s.id === id) ?? currentFleet(state)[0];
+  const status = fleetStatus(state, scooter.id);
+  const broken = status === 'grounded';
   const pos = state.scooterPositions?.[scooter.id];
   const trips = state.trips.filter((tr) => tr.scooterId === scooter.id);
   return (
@@ -134,7 +135,7 @@ function PassportContent({ id }: { id: string }) {
       <View style={[styles.hero, { backgroundColor: c.purple }]}>
         <Text style={[styles.heroTitle, { color: c.white, textAlign: align }]}>{scooter.name} · {t('unit')} {scooter.id}</Text>
         <View style={styles.rowWrap}>
-          <Pill tone={broken ? 'danger' : 'success'}>{broken ? (ar ? 'خارج الخدمة' : 'Out of service') : (ar ? 'متاح' : 'Available')}</Pill>
+          <Pill tone={status === 'available' ? 'success' : 'danger'}>{broken ? (ar ? 'خارج الخدمة' : 'Out of service') : status === 'reserved' ? (ar ? 'محجوز' : 'Reserved') : status === 'in-use' ? (ar ? 'قيد الاستخدام' : 'In use') : (ar ? 'متاح تجريبياً' : 'Simulated availability')}</Pill>
           <Pill tone="purple">{scooter.tier}</Pill>
         </View>
         <View style={styles.rowWrap}>
@@ -170,10 +171,13 @@ function Stat({ icon, value }: { icon: React.ReactNode; value: string }) {
   );
 }
 
-function InfoContent() {
+function InfoContent({ notify }: { notify: (message: string) => void }) {
   const c = useColors();
-  const { ar, align } = useCopy();
-  const { state, setRiderWeight, setWeather } = useRider();
+  const { t, ar, align } = useCopy();
+  const { state, setRiderWeight, setWeather, resetDemo, hydrated, storageError } = useRider();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [savingReset, setSavingReset] = useState(false);
+  const busy = ['requested', 'evaluating', 'assigned', 'active'].includes(state.ride.status);
   const lines = ar ? [
     'هذه محاكاة تجريبية: المحفظة والمدفوعات والحجوزات والبلاغات والمكافآت ليست حقيقية.',
     'المحطات الخمس بيانات تجريبية. شبكة الشوارع من ملف asu-map.json المحفوظ، والمسار محسوب محلياً وليس ملاحة فعلية.',
@@ -203,6 +207,22 @@ function InfoContent() {
         <Button compact variant={state.weather === 'wet' ? 'purple' : 'outline'} testID="weather-wet" label={ar ? 'مبلل' : 'Wet'} onPress={() => setWeather('wet')} />
       </View>
       {lines.map((l) => <Text key={l} style={[styles.text, { color: c.slateSoft, textAlign: align }]}>{l}</Text>)}
+      <Text style={[styles.text, { color: c.slateSoft, textAlign: align }]}>{t('fleetDemo')}{ar ? ' · حتى 500 م مشياً على الشبكة؛ حجز حصري محلي فقط وليس عبر الأجهزة. لا ضمان لتوفر سكوتر حقيقي.' : ' · within 500 m walking on the network; exclusivity is local only, not across devices. No physical availability guarantee.'}</Text>
+      <Button testID="reset-demo" variant="outline" label={t('resetDemo')} disabled={busy || savingReset || !hydrated || !!storageError} onPress={() => setConfirmReset(true)} />
+      {busy ? <Text style={[styles.small, { color: c.mutedForeground }]}>{t('resetBusy')}</Text> : null}
+      {confirmReset ? <Card>
+        <Text testID="reset-demo-summary" style={[styles.text, { color: c.slate, textAlign: align }]}>{t('resetSummary')}</Text>
+        <Button testID="confirm-reset-demo" label={t('resetConfirm')} disabled={busy || savingReset} onPress={() => {
+          if (savingReset) return;
+          setSavingReset(true);
+          void resetDemo().then((ok) => {
+            setSavingReset(false);
+            if (ok) setConfirmReset(false);
+            notify(ok ? t('resetSaved') : t('resetFailed'));
+          });
+        }} />
+        <Button testID="cancel-reset-demo" variant="outline" label={t('cancel')} disabled={savingReset} onPress={() => setConfirmReset(false)} />
+      </Card> : null}
       <Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>© OpenStreetMap contributors</Text>
     </Card>
   );

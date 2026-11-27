@@ -1,6 +1,6 @@
 import { campusPlace, journeyRoute, type MapCoordinate, type ScooterPosition } from './journey';
 import { campusStreetPath, metres } from './campusStreets';
-import { SCOOTERS } from './physics';
+import { currentFleet, type FleetState } from './fleet';
 
 /** Editable prototype assumptions, NOT official locations, policy, GPS or reservations. */
 export const PARKING_DEMO = { nearlyFullRatio: 0.8, nearbyMetres: 1000, occupancyPenaltyMetres: 300, walkingMetresPerMinute: 75 };
@@ -11,7 +11,7 @@ export interface ParkingZone {
   accessPoint: MapCoordinate;
   polygon: MapCoordinate[];
   capacity: number;
-  /** Anonymous simulated scooters, excluding the two individually modeled units. */
+  /** Anonymous simulated scooters, excluding all individually identified units. */
   backgroundCount: number;
 }
 function zone(label: ParkingZone['label'], accessPoint: MapCoordinate, capacity: number, backgroundCount: number): ParkingZone {
@@ -24,7 +24,7 @@ function zone(label: ParkingZone['label'], accessPoint: MapCoordinate, capacity:
 const demoPath = journeyRoute('A', 'ASU', 'SHAFA').geometry;
 export const PARKING_ZONES: ParkingZone[] = [
   zone('A', campusPlace('ASU'), 6, 2),
-  zone('B', campusPlace('SHAFA'), 5, 4),
+  zone('B', campusPlace('SHAFA'), 5, 3),
   zone('C', demoPath[Math.floor(demoPath.length / 2)], 4, 4),
 ];
 /** Boundary-inclusive polygon containment; selecting a zone is not endpoint evidence. */
@@ -45,13 +45,14 @@ export function parkingStatus(count: number, capacity: number) {
   return count >= capacity ? 'full' : count / capacity >= PARKING_DEMO.nearlyFullRatio ? 'nearly-full' : 'available';
 }
 export interface ParkingInventory {
+  fleetOverrides?: FleetState['fleetOverrides'];
   scooterPositions: Record<string, ScooterPosition>;
   ride: { status: string; scooterId: string | null };
 }
 /** Occupancy is derived, never incremented: departures and duplicate arrivals cannot double count. */
 export function parkingInventory(state: ParkingInventory, zones = PARKING_ZONES) {
   return zones.map((zone) => {
-    const count = zone.backgroundCount + SCOOTERS.filter((s) => {
+    const count = zone.backgroundCount + currentFleet(state).filter((s) => {
       const position = state.scooterPositions[s.id];
       return !(state.ride.status === 'active' && state.ride.scooterId === s.id) &&
         position?.parkingZoneId !== null &&

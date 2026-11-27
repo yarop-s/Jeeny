@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { ArrowRight, BatteryMedium, CalendarClock, ChevronRight, Clock3, Flag, Footprints, MapPinned, Mountain, Navigation, Route as RouteIcon, TriangleAlert, Zap } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
-import { SCOOTERS, assessScooter } from '@/src/engine/physics';
+import { assessScooter } from '@/src/engine/physics';
+import { currentFleet } from '@/src/engine/fleet';
 import type { RouteId } from '@/src/engine/physics';
 import { plannedRoute, useRider } from '@/src/state/RiderContext';
 import type { RideFeedback } from '@/src/state/RiderContext';
@@ -172,7 +173,7 @@ export function InstantCard({ model, openPassport, onRequest, onFree }: IdleProp
 
   if (!best && ride.status !== 'assigned') return <NoSafeCard model={model} onFree={onFree} />;
 
-  const unit = best?.scooter ?? SCOOTERS.find((s) => s.id === ride.scooterId) ?? null;
+  const unit = best?.scooter ?? currentFleet(model.state).find((s) => s.id === ride.scooterId) ?? null;
   return (
     <View {...dirProps(ar)} style={[styles.card, { backgroundColor: c.purple, borderColor: c.purple }]} testID="instant-card">
       <View style={styles.row}>
@@ -363,7 +364,7 @@ export function ActiveRideCard({ model, notify, onChangeDrop, onEndFree, onFeedb
   const travelled = totalKm * ride.progress;
   const elapsed = r.elapsedSeconds ?? (travelled / 18) * 3600;
   const incident = state.incidents.find((i) => i.id === ride.incidentId);
-  const scooter = SCOOTERS.find((s) => s.id === ride.scooterId);
+  const scooter = currentFleet(state).find((s) => s.id === ride.scooterId);
   const recoveryAvailable = Boolean(
     !free && ride.routeId === 'A' && !ride.recovered && scooter &&
     !state.brokenScooterIds.includes(scooter.id) &&

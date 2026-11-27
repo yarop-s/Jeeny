@@ -492,8 +492,13 @@ async function finish(harness, feedback) {
     assert.equal(booking.fareJod, baseFare);
     assert.equal(booking.reservedScooterId, 'B');
   });
+  const beforeReservedRequest = h.saved;
   await h.act('requestRide', 'B');
-  check('reserved unit cannot be dispatched again', () => assert.equal(h.value.state.ride.status, 'idle'));
+  check('reserved unit cannot be dispatched again and another unit is requested', () => {
+    assert.equal(h.value.state.ride.status, 'requested');
+    assert.notEqual(h.value.state.ride.scooterId, 'B');
+  });
+  h.destroy(); h = await fresh(beforeReservedRequest);
   h.value.cancelBooking(booking.id);
   h.value.cancelBooking(booking.id);
   await h.settle();
@@ -527,7 +532,10 @@ async function finish(harness, feedback) {
   });
   await h.act('resetRide');
   await h.act('requestRide', 'B');
-  check('grounded unit cannot be dispatched', () => assert.equal(h.value.state.ride.status, 'idle'));
+  check('grounded unit cannot be dispatched and a safe replacement is requested', () => {
+    assert.equal(h.value.state.ride.status, 'requested');
+    assert.notEqual(h.value.state.ride.scooterId, 'B');
+  });
   check('rider cannot perform maintenance or release a grounded scooter', () => {
     assert.equal(h.value.runMaintenanceCheck, undefined);
     assert.equal(h.value.state.brokenScooterIds.includes('B'), true);
@@ -687,6 +695,11 @@ async function finish(harness, feedback) {
   });
   await h.act('setDestination', 'ENGINEERING');
   await h.act('startBooking', 'legacy-prepaid', 'B');
+  assert.equal(h.value.state.ride.status, 'idle'); // B is now physically at Shafa, outside pickup range.
+  const legacyReplacement = rider.bookingCandidates(h.value.state, h.value.state.bookings[0])[0];
+  assert.ok(legacyReplacement);
+  await h.act('reassignBooking', 'legacy-prepaid', legacyReplacement.id);
+  await h.act('startBooking', 'legacy-prepaid', legacyReplacement.id);
   check('legacy prepaid fare and route are preserved despite changing the selected destination', () => {
     assert.equal(h.value.state.ride.status, 'active');
     assert.equal(h.value.state.ride.fareJod, 0.34);
@@ -1203,6 +1216,179 @@ async function finish(harness, feedback) {
     assert.equal(h.value.state.brokenScooterIds.length, 1);
     assert.equal(h.value.state.brokenScooterIds[0], 'B');
     assert.ok(streets.metres(rider.rideEndpoint(h.value.state), unsafeStop) < .01);
+  });
+  h.destroy();
+  const fleet = load('src/engine/fleet.ts');
+  h = await fresh();
+  const baselineState = h.value.state;
+  check('each of five demo zones has three distinct nearby verified benchmark-eligible Pros', () => {
+    assert.equal(physics.SCOOTERS.length, 16);
+    const positions = new Set();
+    for (const zone of journey.CAMPUS_PLACES) {
+      const nearby = fleet.nearbyFleet(baselineState, zone).filter((s) =>
+        s.motorW === 600 && physics.assessScooter(s, physics.ROUTES.A, 110, 'dry').eligible);
+      assert.ok(nearby.length >= 3, zone.id);
+      for (const s of nearby) {
+        assert.ok(journey.supportedPoint(s));
+        assert.ok(fleet.pickupDistance(zone, s) <= fleet.PICKUP_LIMIT_M);
+        positions.add(`${s.latitude}:${s.longitude}`);
+      }
+    }
+    assert.ok(positions.size >= 15);
+    for (const zone of parking.parkingInventory(baselineState)) assert.ok(zone.count <= zone.capacity);
+  });
+  const allIds = physics.SCOOTERS.map((s) => s.id);
+  check('shared availability excludes grounded held and active units and honors actual locations', () => {
+    const s = { ...baselineState, brokenScooterIds: ['B'],
+      bookings: [{ id: 'hold', status: 'booked', reservedScooterId: 'P01' }],
+      ride: { ...baselineState.ride, status: 'active', scooterId: 'P02' } };
+    const ids = fleet.nearbyFleet(s, journey.campusPlace('ASU')).map((s) => s.id);
+    assert.ok(!ids.includes('B') && !ids.includes('P01') && !ids.includes('P02'));
+    assert.equal(fleet.fleetStatus(s, 'B'), 'grounded');
+    const moved = { ...baselineState, scooterPositions: { B: { ...journey.campusPlace('SHAFA'), placeId: 'SHAFA', updatedAt: 1 } } };
+    assert.ok(!fleet.nearbyFleet(moved, journey.campusPlace('ASU')).some((s) => s.id === 'B'));
+    assert.ok(fleet.nearbyFleet(moved, journey.campusPlace('SHAFA')).some((s) => s.id === 'B'));
+    const overridden = fleet.currentFleet({ ...baselineState, fleetOverrides: { B: { stateOfCharge: .05 } } }).find((s) => s.id === 'B');
+    assert.equal(overridden.stateOfCharge, .05);
+  });
+  h.destroy();
+  for (const [name, override] of [
+    ['zone', { zonePermit: false }], ['grip', { dryGradeCapPct: 0 }],
+    ['reserve', { stateOfCharge: .01 }], ['power', { motorW: 1 }],
+    ['thermal', { motorTempC: 66 }], ['brakes', { brakesOk: false }],
+    ['verification', { specificationsVerified: false }],
+  ]) {
+    h = await fresh({ ...baselineState, fleetOverrides: Object.fromEntries(allIds.map((id) => [id, override])) });
+    await h.act('requestRide', 'B'); await h.tick(2000); await h.act('startAssignedRide');
+    check(`fleet exhaustion at ${name} cannot assign unlock or debit`, () => {
+      assert.equal(h.value.state.ride.status, 'rejected');
+      assert.equal(h.value.state.walletJod, 3.25);
+      assert.equal(h.value.state.ride.scooterId, null);
+    });
+    h.destroy();
+  }
+  h = await fresh({ ...baselineState, brokenScooterIds: ['B'] });
+  await assigned(h);
+  const replacementId = h.value.state.ride.scooterId;
+  check('grounded preferred unit is automatically replaced on the same confirmed route', () => {
+    assert.notEqual(replacementId, 'B');
+    assert.equal(h.value.state.ride.routeId, 'A');
+    assert.equal(h.value.state.ride.request.scooterId, replacementId);
+    assert.equal(h.value.state.ride.request.startingChargePercent, 80);
+  });
+  await h.act('startAssignedRide'); await finish(h, 'broken');
+  await h.act('requestRide', replacementId); await h.tick(1300);
+  check('after a breakdown the next safe nearby reserve remains requestable', () => {
+    assert.equal(h.value.state.ride.status, 'assigned');
+    assert.notEqual(h.value.state.ride.scooterId, replacementId);
+    assert.ok(h.value.state.brokenScooterIds.includes(replacementId));
+    assert.equal(h.value.state.incidents[0].scooterId, replacementId);
+  });
+  h.destroy();
+  // Mutate authoritative state while the service promise is in flight.
+  const service = load('src/services/terrainfitRepository.ts').mockTerrainFitService;
+  const evaluate = service.evaluateRequest;
+  let releaseDecision;
+  service.evaluateRequest = () => new Promise((resolve) => { releaseDecision = resolve; });
+  h = await fresh(); await h.act('requestRide', 'B'); await h.tick(1300);
+  await h.act('setWeather', 'wet');
+  releaseDecision({ assigned: true, reason: 'eligible', pickupEtaMinutes: 2 }); await h.settle();
+  check('an asynchronous stale safety approval rechecks current weather and explains a quoted detour', () => {
+    assert.equal(h.value.state.ride.status, 'assigned');
+    assert.equal(h.value.state.ride.routeId, 'B');
+    assert.equal(h.value.state.ride.recovered, true);
+    assert.equal(h.value.state.ride.request.weather, 'wet');
+    assert.equal(h.value.state.walletJod, 3.25);
+  });
+  service.evaluateRequest = evaluate;
+  h.destroy();
+  h = await fresh({ ...baselineState, trips: [completed],
+    scooterPositions: { B: { ...journey.campusPlace('ASU'), placeId: 'ASU', updatedAt: 1 } } });
+  service.evaluateRequest = () => new Promise((resolve) => { releaseDecision = resolve; });
+  await h.act('requestRide', 'B'); await h.tick(1300);
+  await h.act('submitTripReport', completed.id, 'brakes');
+  releaseDecision({ assigned: true, reason: 'eligible', pickupEtaMinutes: 2 }); await h.settle();
+  check('grounding during asynchronous evaluation selects another current eligible unit on the requested route', () => {
+    assert.equal(h.value.state.ride.status, 'assigned');
+    assert.notEqual(h.value.state.ride.scooterId, 'B');
+    assert.equal(h.value.state.ride.routeId, 'A');
+    assert.equal(h.value.state.incidents[0].status, 'pending');
+    assert.equal(h.value.state.incidents[0].syncStatus, 'local-only');
+  });
+  service.evaluateRequest = evaluate;
+  h.destroy();
+  h = await fresh({ ...baselineState, trips: [completed],
+    scooterPositions: { B: { ...journey.campusPlace('ASU'), placeId: 'ASU', updatedAt: 1 } } });
+  await assigned(h); await h.act('submitTripReport', completed.id, 'brakes');
+  await h.act('startAssignedRide');
+  check('unlock rejects a unit grounded after assignment without charging or ungrounding it', () => {
+    assert.equal(h.value.state.ride.status, 'rejected');
+    assert.equal(h.value.state.walletJod, 3.25);
+    assert.ok(h.value.state.brokenScooterIds.includes('B'));
+  });
+  h.destroy();
+  h = await fresh();
+  h.value.requestRide('B');
+  const queuedReset = h.value.resetDemo();
+  await h.settle();
+  check('reset commit rechecks a request queued before it even when the visible state was idle', () => {
+    assert.equal(h.value.state.ride.status, 'requested');
+  });
+  assert.equal(await queuedReset, false);
+  h.destroy();
+  h = await fresh();
+  h.value.requestRide('B'); h.value.requestRide('B'); await h.settle();
+  const requestOnce = h.value.state.ride.request.id;
+  check('rapid requests hold only one unit and reset cannot interrupt requested or evaluating state', () => {
+    assert.equal(h.value.state.ride.request.id, requestOnce);
+    assert.equal(h.value.state.walletJod, 3.25);
+  });
+  assert.equal(await h.value.resetDemo(), false);
+  await h.tick(650); assert.equal(await h.value.resetDemo(), false);
+  await h.tick(650); assert.equal(await h.value.resetDemo(), false);
+  await h.act('startAssignedRide'); assert.equal(await h.value.resetDemo(), false);
+  await h.act('setWeather', 'wet'); await h.act('startAssignedRide');
+  h.destroy();
+  const dirtyReset = { ...baselineState, walletJod: 1.11, rewardPoints: 25, passType: 'weekly',
+    passExpiresAt: Date.now() + 10000, language: 'ar', weather: 'wet', riderWeightKg: 110, rushHour: true,
+    brokenScooterIds: ['B'], fleetOverrides: { B: { stateOfCharge: .01 } },
+    bookings: [{ id: 'reset-hold', status: 'booked', reservedScooterId: 'P01', routeId: 'A' }],
+    scooterPositions: { B: { ...journey.campusPlace('SHAFA'), placeId: 'SHAFA', updatedAt: 1 } },
+    incidents: [{ id: 'local-pending', status: 'pending' }], trips: [completed],
+    claimedDeficitRideIds: ['old'], claimedParkingRideIds: ['old'], quizClaimed: true };
+  h = await fresh(dirtyReset);
+  const beforeResetFailure = JSON.stringify(h.value.state);
+  h.failSave = true; assert.equal(await h.value.resetDemo(), false); await h.settle();
+  check('failed reset leaves all prior in-memory and persisted data intact with actionable error', () => {
+    assert.equal(JSON.stringify(h.value.state), beforeResetFailure);
+    assert.equal(h.saved.walletJod, 1.11);
+    assert.ok(h.value.storageError);
+  });
+  h.failSave = false;
+  const resetFirst = h.value.resetDemo(); const resetSecond = h.value.resetDemo();
+  await h.settle();
+  assert.equal(await resetFirst, true); assert.equal(await resetSecond, false);
+  const resetSnapshot = h.saved;
+  h.destroy(); h = await fresh(resetSnapshot);
+  check('atomic reset survives reload restores full inventory and finances and keeps adverse conditions', () => {
+    const s = h.value.state;
+    assert.equal(s.walletJod, 3.25); assert.equal(s.rewardPoints, 0); assert.equal(s.passType, null);
+    assert.equal(s.language, 'ar'); assert.equal(s.weather, 'wet'); assert.equal(s.riderWeightKg, 110);
+    assert.equal(s.rushHour, true); assert.equal(s.ride.status, 'idle');
+    for (const key of ['bookings', 'trips', 'incidents', 'brokenScooterIds', 'claimedDeficitRideIds', 'claimedParkingRideIds']) assert.equal(s[key].length, 0);
+    assert.equal(Object.keys(s.scooterPositions).length, 0); assert.equal(Object.keys(s.fleetOverrides).length, 0);
+    assert.equal(fleet.currentFleet(s).find((s) => s.id === 'B').stateOfCharge, .48);
+    assert.deepEqual(parking.parkingInventory(s), parking.parkingInventory(baselineState));
+  });
+  h.destroy();
+  h = await fresh({ ...dirtyReset, trips: [] });
+  check('legacy hydration adds reserves without losing wallet grounding holds positions or batteries', () => {
+    const s = h.value.state;
+    assert.equal(s.walletJod, 1.11); assert.ok(s.brokenScooterIds.includes('B'));
+    assert.equal(fleet.fleetStatus(s, 'P01'), 'reserved');
+    assert.equal(fleet.currentFleet(s).find((s) => s.id === 'B').stateOfCharge, .01);
+    assert.equal(s.scooterPositions.B.placeId, 'SHAFA');
+    assert.equal(fleet.currentFleet(s).length, 16);
   });
   h.destroy();
   console.log(`\n${checks} rider-flow checks passed.`);

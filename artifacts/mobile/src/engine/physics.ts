@@ -1,5 +1,5 @@
 import { alignTerrain, terrainMetrics, terrainRouteFields, terrainSegments, type TerrainProfile } from './terrain';
-import { metres } from './campusStreets';
+import { metres, snapToStreet, CAMPUS_STREETS, campusStreetPath, geometryMetres } from './campusStreets';
 import type { StreetPoint } from './campusStreets';
 export type TerrainWeather = 'dry' | 'wet';
 export type RouteId = 'A' | 'B';
@@ -20,7 +20,7 @@ export interface TerrainRoute {
 }
 
 export interface ScooterProfile {
-  id: 'A' | 'B';
+  id: string;
   name: string;
   tier: string;
   motorW: number;
@@ -109,6 +109,37 @@ export const SCOOTERS: ScooterProfile[] = [
     longitude: 35.9023,
   },
 ];
+
+// Deterministic simulated reserve inventory. Coordinates are cached street nodes,
+// not GPS. Keep the two legacy identities/specifications for saved receipts.
+const seedStations = [
+  [32.0425, 35.9000], [32.0463, 35.9082], [32.0407, 35.8978],
+  [32.0398, 35.9026], [32.0447, 35.8962],
+];
+const proModel = SCOOTERS[1];
+let reserveNumber = 0;
+seedStations.forEach(([latitude, longitude], station) => {
+  const centre = snapToStreet({ latitude, longitude });
+  const positions = [centre];
+  const nodes = CAMPUS_STREETS.flatMap((road) => road[3].map(([latitude, longitude]) => ({ latitude, longitude })))
+    .sort((a, b) => metres(a, centre) - metres(b, centre) || a.latitude - b.latitude || a.longitude - b.longitude);
+  for (const point of nodes) {
+    if (positions.length === 3) break;
+    if (metres(point, centre) <= 140 && positions.every((p) => metres(p, point) >= 35)) {
+      const path = campusStreetPath(centre, point);
+      if (path && geometryMetres(path) <= 300) positions.push(point);
+    }
+  }
+  if (positions.length !== 3) throw new Error('Demo seed requires three distinct supported street locations per station');
+  positions.forEach((point, index) => {
+    if (station === 0 && index === 0) {
+      Object.assign(proModel, point);
+    } else {
+      SCOOTERS.push({ ...proModel, ...point, id: `P${String(++reserveNumber).padStart(2, '0')}`, stateOfCharge: 0.80 });
+    }
+  });
+});
+Object.assign(SCOOTERS[0], snapToStreet(SCOOTERS[0]));
 
 const NOMINAL_PACK_WH = 360;
 const ENERGY_EFFICIENCY = 0.75;

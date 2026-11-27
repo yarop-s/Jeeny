@@ -3,6 +3,7 @@ import test from 'node:test';
 // @ts-ignore node assert types are not in the mobile tsconfig
 import assert from 'node:assert/strict';
 import { fitViewport, fromUnit, pinchStep, rasterZoom, resizeViewport, tileGrid, toUnit, unitAt, wheelZoom, zoomAround, MAX_ZOOM } from './mapGestures';
+import { fleetMarkerLabels } from './fleetMarkers';
 
 const size = { w: 400, h: 300 };
 const start = { zoom: 15.3, ...toUnit({ latitude: 32.0435, longitude: 35.9012 }) };
@@ -25,6 +26,19 @@ test('inline resize preserves points under fingers and round-trips without refit
   }
   const collapsed = resizeViewport(resized, expanded, size);
   assert.ok(Math.abs(collapsed.cx - v.cx) < 1e-12 && Math.abs(collapsed.cy - v.cy) < 1e-12);
+});
+
+test('nearby fleet labels remain individually tappable without changing actual marker coordinates', () => {
+  const markers = ['B', 'P01', 'P02', 'P06', 'P07', 'P08', 'A'].map((id) => ({ id, point: { x: 180, y: 90 } }));
+  const labels = fleetMarkerLabels(markers, { w: 360, h: 150 }, [{ x: 180, y: 90 }]);
+  assert.deepEqual(labels, fleetMarkerLabels(markers, { w: 360, h: 150 }, [{ x: 180, y: 90 }]));
+  labels.forEach((marker, i) => {
+    assert.deepEqual(marker.point, markers[i].point);
+    assert.ok(marker.label.x >= 20 && marker.label.x <= 340 && marker.label.y >= 68 && marker.label.y <= 136);
+    assert.ok(Math.abs(marker.label.x - 180) >= 34 || Math.abs(marker.label.y - 90) >= 30);
+    labels.slice(0, i).forEach((other) => assert.ok(
+      Math.abs(marker.label.x - other.label.x) >= 38 || Math.abs(marker.label.y - other.label.y) >= 34));
+  });
 });
 
 test('focal zoom keeps the point under the cursor fixed', () => {

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { SCOOTERS, assessScooter, calculateWalkMeters, ROUTES } from '@/src/engine/physics';
+import { assessScooter, calculateWalkMeters, ROUTES } from '@/src/engine/physics';
 import { bookingCandidates, fareQuote, freeRideQuote, hasActivePass, plannedRoute, useRider } from '@/src/state/RiderContext';
 import { endpoint, freeJourney, geometryPrefix } from '@/src/engine/journey';
 import { geometryKey } from '@/src/engine/terrain';
+import { currentFleet, nearbyFleet } from '@/src/engine/fleet';
 import type { FareQuote } from '@/src/engine/pricing';
 import type { ResolvedJourney } from '@/src/engine/journey';
 
@@ -25,14 +26,16 @@ export function useRideModel() {
     ...ROUTES[state.routeId], available: false, geometry: [], walkingGeometry: [], distanceKm: 0,
   };
   const passActive = hasActivePass(state);
-  const reservedIds = state.bookings.filter((b) => b.status === 'booked').map((b) => b.reservedScooterId);
-  const available = SCOOTERS.filter((s) => !state.brokenScooterIds.includes(s.id) && !reservedIds.includes(s.id));
+  const available = nearbyFleet(state, endpoint(state, 'pickup'));
   const freeRoute = freeJourney(endpoint(state, 'pickup'));
   const freeBest = available.map((scooter) => assessScooter(scooter, freeRoute, state.riderWeightKg, state.weather))
     .filter((assessment) => assessment.eligible && (state.originId !== 'CUSTOM' || !!state.originPoint))
-    .sort((a, b) => b.scooter.motorW - a.scooter.motorW)[0] ?? null;
+    [0] ?? null;
   const assessments = available.map((s) => assessScooter(s, route, state.riderWeightKg, state.weather));
-  const best = assessments.filter((a) => a.eligible).sort((a, b) => b.scooter.motorW - a.scooter.motorW)[0] ?? null;
+  const heldUnit = currentFleet(state).find((s) => s.id === ride.scooterId);
+  const best = ['assigned', 'active'].includes(ride.status) && heldUnit
+    ? assessScooter(heldUnit, route, state.riderWeightKg, state.weather)
+    : assessments.find((a) => a.eligible) ?? null;
 
   const pending = ['requested', 'evaluating', 'assigned', 'active'].includes(ride.status);
   const liveQuote: FareQuote = fareQuote(state);
@@ -53,8 +56,8 @@ export function useRideModel() {
     return t?.scooterId ?? null;
   }, [state.trips, state.brokenScooterIds]);
 
-  const mapScooters = SCOOTERS
-    .filter((s) => !state.brokenScooterIds.includes(s.id) && (!reservedIds.includes(s.id) || s.id === ride.scooterId))
+  // Only show pickup-nearby availability, not distant reserves as dispatchable.
+  const mapScooters = available
     .map((s) => {
       const saved = state.scooterPositions?.[s.id];
       return {

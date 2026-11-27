@@ -33,6 +33,8 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 
 ## Architecture decisions
 
+- Presentation inventory, matching radius, migration and destructive reset baseline are documented in `artifacts/mobile/docs/presentation-fleet.md`. Keep all assessments on the shared current-fleet view; availability is local simulation only, never live dispatch or cross-device locking.
+
 - The mobile experience is deliberately frontend-only: it does not need a server, live maps, login, or payment provider.
 - All wallet and vehicle behavior is a local simulation, not a real charge, reservation, or vehicle certification.
 - New ride fares use one shared distance-based quote. Existing trip fares and prepaid bookings retain their recorded price; unknown historical unlock fees and distances remain unknown.

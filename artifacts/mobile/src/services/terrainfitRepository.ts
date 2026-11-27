@@ -1,8 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { assessScooter, ROUTES, SCOOTERS } from '@/src/engine/physics';
+import { assessScooter, ROUTES } from '@/src/engine/physics';
 import type { RiderState } from '@/src/state/RiderContext';
 import type { CompletedTrip } from '@/src/state/RiderContext';
-import type { RouteId, TerrainWeather } from '@/src/engine/physics';
+import type { RouteId, TerrainWeather, ScooterProfile } from '@/src/engine/physics';
 import { snapshotRoute, journeyRoute, walkingJourney, type JourneySnapshot } from '@/src/engine/journey';
 import type { FareQuote } from '@/src/engine/pricing';
 
@@ -103,8 +103,7 @@ export interface AssignmentDecision {
 }
 
 export const mockTerrainFitService = {
-  async evaluateRequest(request: RideRequestSnapshot, available = true): Promise<AssignmentDecision> {
-    const scooter = SCOOTERS.find((item) => item.id === request.scooterId);
+  async evaluateRequest(request: RideRequestSnapshot, available: boolean, scooter: ScooterProfile | undefined): Promise<AssignmentDecision> {
     if (!scooter || !available) {
       return { assigned: false, reason: 'unit-unavailable', pickupEtaMinutes: 0 };
     }

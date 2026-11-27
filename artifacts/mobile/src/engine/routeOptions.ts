@@ -1,4 +1,6 @@
-import { SCOOTERS, assessScooter, type RouteId } from './physics';
+import { assessScooter, type RouteId } from './physics';
+import { nearbyFleet } from './fleet';
+import { endpoint } from './journey';
 import { type FareQuote } from './pricing';
 import type { ResolvedJourney } from './journey';
 import { fareQuote, plannedRoute, type RiderState } from '../state/RiderContext';
@@ -36,8 +38,7 @@ export function compareRouteValues<T extends { available: boolean; displayMinute
 }
 
 export function routeOptions(state: RiderState): RouteOption[] {
-  const candidates = SCOOTERS.filter((scooter) => !state.brokenScooterIds.includes(scooter.id) &&
-    !state.bookings.some((booking) => booking.status === 'booked' && booking.reservedScooterId === scooter.id));
+  const candidates = nearbyFleet(state, endpoint(state, 'pickup'));
   return compareRouteValues(((state.freeRide ? ['A'] : ['A', 'B']) as RouteId[]).map((id) => {
     const route = plannedRoute(state, id);
     const quote = fareQuote({ ...state, routeId: id });

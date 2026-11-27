@@ -14,3 +14,14 @@ Distance-calibrated transition points must use the same horizontal-distance conv
 **Why:** Tiny interpolation differences at an exact 8% boundary can change the displayed band. Broad rounding can hide real signs or threshold distinctions.
 
 **How to apply:** Keep numerical-noise handling narrowly scoped, and test exact boundaries independently from modeled-route calibration.
+
+Proximity in the campus demo must be checked along supported connected streets,
+not inferred from visual closeness on the map.
+
+**Why:** Nearby street nodes around Sports Centre can require a long network
+detour; straight-line seed placement initially left reserves outside the promised
+walking range despite appearing beside the station.
+
+**How to apply:** Check both supported connectivity and network walking distance
+when changing demo zones, seed locations or pickup coverage. Never create a
+shortcut across an unconnected edge to make a reserve count as nearby.
