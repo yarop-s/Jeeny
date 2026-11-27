@@ -42,3 +42,17 @@ pnpm --filter @workspace/mobile exec playwright test --config tests/header/playw
 This is rendered web-layout protection; it is not an iOS/Android font or
 safe-area certification. No simulator, native build, or production service
 is required.
+
+`map-expansion.spec.ts` protects inline expansion on the real rider screen:
+320/390 widths in English/Arabic, compact reloads, non-map route changes,
+downward displacement without card shrinking or automatic scrolling, stable
+marker positions, collapse/re-expansion, keyboard input, station confirmation,
+parking controls, active-ride ticks, and the 220 ms animation. A Chromium touch
+context delivers two-finger pan/pinch and one-finger page scrolling through CDP.
+These are web gesture checks, not an iOS/Android device certification.
+
+Run only this coverage with:
+
+```sh
+pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts map-expansion.spec.ts
+```

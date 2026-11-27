@@ -11,7 +11,7 @@ import type { MapCoordinate, PlaceId } from '@/src/engine/journey';
 import { terrainSegments, type TerrainProfile } from '@/src/engine/terrain';
 import {
   exceedsSlop, fitViewport, fromUnit, lerpViewport, panBy, pinchStep, rasterZoom, tileGrid, toUnit, touchSummary, unitAt,
-  wheelZoom, worldSize, zoomAround, type Pt, type Size, type TouchSummary, type Viewport,
+  resizeViewport, wheelZoom, worldSize, zoomAround, type Pt, type Size, type TouchSummary, type Viewport,
 } from './mapGestures';
 
 const DEFAULT_ZOOM = 15;
@@ -52,6 +52,9 @@ interface CampusMapProps {
   arabic: boolean;
   disabled: boolean;
   height?: number;
+  /** Keep the toolbar in place while the inline surface animates. */
+  compactHeight?: number;
+  onInteraction?: () => void;
   labels: { setPickup: string; setDest: string; tilesOffline: string; demoPath: string; stations: string; close: string; outside: string; recenter: string };
   onScooterPress: (id: string) => void;
   /** Called only after the rider confirms a station draft. */
@@ -73,7 +76,7 @@ type Callout = { kind: 'station'; id: PlaceId } | { kind: 'parking'; id: string 
 
 const T = {
   en: {
-    map: 'Campus map', mapHint: 'Campus map. Drag to pan, pinch or use plus and minus to zoom.',
+    map: 'Campus map', mapHint: 'Campus map. Use two fingers to pan or pinch to zoom. Swipe with one finger to scroll the page.',
     full: 'Open full screen map', zoomIn: 'Zoom in', zoomOut: 'Zoom out', scooter: 'Scooter', station: 'Demo station',
     pickupDraft: 'Pickup draft', destDraft: 'Destination draft', confirm: 'Confirm', cancel: 'Cancel', reselect: 'Reselect',
     tapPickup: 'Tap the map or a station to set pickup', tapDest: 'Tap the map or a station to set destination',
@@ -87,7 +90,7 @@ const T = {
     you: 'Your scooter (simulated)', used: ', used and left here', keyHelp: 'Arrow keys pan, plus and minus zoom, Enter chooses the centre',
   },
   ar: {
-    map: 'خريطة الحرم الجامعي', mapHint: 'خريطة الحرم الجامعي. اسحب للتنقل، واقرص أو استخدم زر الزائد والناقص للتكبير.',
+    map: 'خريطة الحرم الجامعي', mapHint: 'خريطة الحرم الجامعي. استخدم إصبعين للتنقل والتكبير، وإصبعاً واحداً لتمرير الصفحة.',
     full: 'فتح الخريطة بملء الشاشة', zoomIn: 'تكبير', zoomOut: 'تصغير', scooter: 'سكوتر', station: 'محطة تجريبية',
     pickupDraft: 'مسودة نقطة الانطلاق', destDraft: 'مسودة الوجهة', confirm: 'تأكيد', cancel: 'إلغاء', reselect: 'إعادة الاختيار',
     tapPickup: 'اضغط على الخريطة أو محطة لتحديد نقطة الانطلاق', tapDest: 'اضغط على الخريطة أو محطة لتحديد الوجهة',
@@ -106,6 +109,7 @@ type Strings = typeof T.en;
 interface Ctx extends CampusMapProps {
   s: Strings; view: Viewport; viewRef: React.MutableRefObject<Viewport>;
   commit: (v: Viewport) => void; animateTo: (v: Viewport) => void; stopAnim: () => void;
+  resize: (before: Size, after: Size) => void;
   markGesture: () => void; endGesture: () => void; guard: () => boolean;
   failed: Record<string, true>; markFailed: (key: string) => void;
   callout: Callout; setCallout: (c: Callout) => void;
@@ -139,6 +143,7 @@ export function CampusMap(props: CampusMapProps) {
   const [localPick, setLocalPick] = useState<PickMode>(null);
   const [full, setFull] = useState(false);
   const raf = useRef<number | null>(null);
+  const cameraAnimation = useRef<{ from: Viewport; target: Viewport } | null>(null);
   const gesturing = useRef(false);
   const suppressUntil = useRef(0);
   const inlineSize = useRef<Size>({ w: 0, h: height });
@@ -146,16 +151,40 @@ export function CampusMap(props: CampusMapProps) {
   const geometryRef = useRef(geometry);
   geometryRef.current = geometry;
   const activeMode: PickMode = draft?.mode ?? pickMode ?? localPick;
+  const interactionRoot = useRef<ViewRef>(null);
+  const interactionRef = useRef(props.onInteraction);
+  interactionRef.current = props.onInteraction;
+  useEffect(() => {
+    if (!WEB) return;
+    const node = interactionRoot.current as unknown as HTMLElement | null;
+    if (!node) return;
+    // RN Web filters pointer/click capture props; attach to the real DOM host.
+    const down = (ev: PointerEvent) => {
+      // Toolbar/draft controls sit below the map. Expand on their activation,
+      // not down, or the growing map would move them away before release.
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('[data-testid="campus-map"]') && (ev.pointerType !== 'mouse' || ev.button === 0)) interactionRef.current?.();
+    };
+    const click = () => interactionRef.current?.();
+    node.addEventListener('pointerdown', down, true);
+    node.addEventListener('click', click, true);
+    return () => { node.removeEventListener('pointerdown', down, true); node.removeEventListener('click', click, true); };
+  }, []);
 
-  const stopAnim = () => { if (raf.current != null) cancelAnimationFrame(raf.current); raf.current = null; };
+  const stopAnim = () => { if (raf.current != null) cancelAnimationFrame(raf.current); raf.current = null; cameraAnimation.current = null; };
   const commit = (v: Viewport) => { viewRef.current = v; setView(v); };
   const animateTo = (target: Viewport) => {
+    props.onInteraction?.();
     stopAnim();
-    const from = viewRef.current; const t0 = Date.now();
+    cameraAnimation.current = { from: viewRef.current, target };
+    const t0 = Date.now();
     const step = () => {
+      const anim = cameraAnimation.current;
+      if (!anim) return;
       const t = Math.min(1, (Date.now() - t0) / 220);
-      commit(lerpViewport(from, target, 1 - (1 - t) ** 3));
+      commit(lerpViewport(anim.from, anim.target, 1 - (1 - t) ** 3));
       raf.current = t < 1 ? requestAnimationFrame(step) : null;
+      if (t === 1) cameraAnimation.current = null;
     };
     raf.current = requestAnimationFrame(step);
   };
@@ -184,6 +213,7 @@ export function CampusMap(props: CampusMapProps) {
   }, [pickMode]);
 
   const beginPointDraft = (mode: Mode, raw: MapCoordinate) => {
+    props.onInteraction?.();
     if (confirming.current) return;
     if (!pickMode) onBeginPick?.(mode);
     const snapped = supportedPoint(raw);
@@ -191,6 +221,7 @@ export function CampusMap(props: CampusMapProps) {
     setDraft({ mode, kind: 'point', raw, snapped, snapM: snapped ? Math.round(metres(raw, snapped)) : 0 });
   };
   const beginStationDraft = (mode: Mode, id: PlaceId) => {
+    props.onInteraction?.();
     if (confirming.current) return;
     const place = CAMPUS_PLACES.find((p) => p.id === id);
     if (!place) return;
@@ -200,27 +231,38 @@ export function CampusMap(props: CampusMapProps) {
   };
   const ctx: Ctx = {
     ...props, height, s, view, viewRef, commit, animateTo, stopAnim, failed, callout, setCallout, draft, activeMode, confirmPending,
-    markGesture: () => { gesturing.current = true; stopAnim(); },
+    resize: (before, after) => {
+      if (cameraAnimation.current) {
+        cameraAnimation.current.from = resizeViewport(cameraAnimation.current.from, before, after);
+        cameraAnimation.current.target = resizeViewport(cameraAnimation.current.target, before, after);
+      }
+      commit(resizeViewport(viewRef.current, before, after));
+    },
+    markGesture: () => { props.onInteraction?.(); gesturing.current = true; stopAnim(); },
     endGesture: () => { gesturing.current = false; suppressUntil.current = Date.now() + 320; },
     guard: () => gesturing.current || Date.now() < suppressUntil.current,
     markFailed: (key) => setFailed((prev) => (prev[key] ? prev : { ...prev, [key]: true })),
     tapPoint: (p) => {
+      props.onInteraction?.();
       if (!activeMode) { setCallout(null); return; }
       if (!onPickCoordinate) return;
       beginPointDraft(activeMode, p);
     },
     tapStation: (id) => {
+      props.onInteraction?.();
       if (activeMode) { beginStationDraft(activeMode, id); return; }
       if (disabled) return;
       setCallout(callout?.kind === 'station' && callout.id === id ? null : { kind: 'station', id });
     },
     beginStationDraft, beginPointDraft,
     reselectPin: (mode) => {
+      props.onInteraction?.();
       if (disabled) return;
       setDraft(null); setCallout(null); setLocalPick(mode);
       onBeginPick?.(mode);
     },
     confirm: async () => {
+      props.onInteraction?.();
       if (!draft || confirming.current) return;
       confirming.current = true;
       setConfirmPending(true);
@@ -235,10 +277,11 @@ export function CampusMap(props: CampusMapProps) {
       } finally { confirming.current = false; setConfirmPending(false); }
       setDraft(null); setLocalPick(null);
     },
-    cancel: () => { if (confirming.current) return; setDraft(null); setLocalPick(null); setCallout(null); onCancelPick?.(); },
-    reselect: () => { if (draft && !pickMode) setLocalPick(draft.mode); setDraft(null); },
+    cancel: () => { props.onInteraction?.(); if (confirming.current) return; setDraft(null); setLocalPick(null); setCallout(null); onCancelPick?.(); },
+    reselect: () => { props.onInteraction?.(); if (draft && !pickMode) setLocalPick(draft.mode); setDraft(null); },
     recenter,
     openFull: () => {
+      props.onInteraction?.();
       if (WEB && typeof document !== 'undefined') lastFocus.current = document.activeElement as HTMLElement | null;
       setFull(true);
     },
@@ -279,14 +322,21 @@ export function CampusMap(props: CampusMapProps) {
   }, [full]);
 
   return (
-    <>
+    <View
+      ref={interactionRoot}
+      {...(WEB ? {
+        onKeyDownCapture: (e: React.KeyboardEvent) => {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '+', '=', '-', '_', 'Enter', ' ', 'Escape'].includes(e.key)) props.onInteraction?.();
+        },
+      } as object : {})}
+    >
       <Surface ctx={ctx} fullscreen={false} height={height} />
-      {height < 160 ? <CompactToolbar ctx={ctx} size={inlineSize.current} /> : null}
+      {(props.compactHeight ?? height) < 160 ? <CompactToolbar ctx={ctx} size={inlineSize.current} /> : null}
       {activeMode ? <DraftPanel ctx={ctx} inline /> : null}
       <Modal visible={full} animationType="fade" onRequestClose={ctx.closeFull} statusBarTranslucent supportedOrientations={['portrait', 'landscape']}>
         <FullscreenShell ctx={ctx} rootRef={modalRoot} closeRef={closeBtn} closeLabel={labels.close} />
       </Modal>
-    </>
+    </View>
   );
 }
 
@@ -333,12 +383,15 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   const origin = useRef<Pt>({ x: 0, y: 0 });
   const measure = () => hostRef.current?.measureInWindow?.((x: number, y: number) => { origin.current = { x, y }; });
 
-  // ---- Native: one-finger pan + two-finger focal pinch; captures from children only after slop. ----
+  // Inline touch maps only own two-finger gestures; one finger belongs to the page.
   const nativeG = useRef<{ n: number; last: TouchSummary } | null>(null);
+  const singleDown = useRef<Pt | null>(null);
+  const singleMoved = useRef(false);
   const pan = useRef(PanResponder.create({
-    onStartShouldSetPanResponder: () => false,
-    onMoveShouldSetPanResponder: (_e, g) => g.numberActiveTouches > 1 || exceedsSlop(g.dx, g.dy),
-    onMoveShouldSetPanResponderCapture: (_e, g) => g.numberActiveTouches > 1 || exceedsSlop(g.dx, g.dy),
+    onStartShouldSetPanResponder: (e) => e.nativeEvent.touches.length > 1,
+    onStartShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length > 1,
+    onMoveShouldSetPanResponder: (_e, g) => g.numberActiveTouches > 1 || (fullscreen && exceedsSlop(g.dx, g.dy)),
+    onMoveShouldSetPanResponderCapture: (_e, g) => g.numberActiveTouches > 1 || (fullscreen && exceedsSlop(g.dx, g.dy)),
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: (e) => {
       const p = touchPts(e, origin.current);
@@ -351,6 +404,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       if (!g || !p.length) return;
       const sum = touchSummary(p);
       if (p.length !== g.n) { g.n = p.length; g.last = sum; return; }
+      if (p.length < 2 && !fullscreen) return;
       ctxRef.current.commit(pinchStep(ctxRef.current.viewRef.current, sizeRef.current, g.last, sum));
       g.last = sum;
     },
@@ -367,6 +421,9 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   };
   const webHandlers = WEB ? {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      // Touch has its own non-passive listener below, so browser page scrolling
+      // and two-finger map gestures do not race the pointer cancellation path.
+      if (e.pointerType === 'touch') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       pointers.current.set(e.pointerId, local(e));
       const pts = Array.from(pointers.current.values()); const sum = touchSummary(pts);
@@ -377,6 +434,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === 'touch') return;
       if (!pointers.current.has(e.pointerId)) return;
       const pt = local(e);
       pointers.current.set(e.pointerId, pt);
@@ -430,6 +488,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
       const r = node.getBoundingClientRect(); const k = ctxRef.current;
+      k.onInteraction?.();
       k.stopAnim();
       const v = k.viewRef.current;
       k.commit(zoomAround(v, sizeRef.current, ev.clientX - r.left, ev.clientY - r.top, v.zoom + wheelZoom(ev.deltaY, ev.deltaMode)));
@@ -442,21 +501,81 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       if (ev.defaultPrevented) ev.stopPropagation();
     };
     node.addEventListener('keydown', onKey, true);
+    let touch: { down: Pt; moved: boolean; multi: boolean; last: TouchSummary; n: number } | null = null;
+    const points = (ev: TouchEvent): Pt[] => {
+      const r = node.getBoundingClientRect();
+      return Array.from(ev.touches).slice(0, 2).map((t) => ({ x: t.clientX - r.left, y: t.clientY - r.top }));
+    };
+    const startTouch = (ev: TouchEvent) => {
+      const pts = points(ev); const sum = touchSummary(pts);
+      ctxRef.current.onInteraction?.();
+      if (!touch) touch = { down: sum, moved: false, multi: false, last: sum, n: pts.length };
+      if (pts.length > 1) {
+        ev.preventDefault();
+        touch.multi = true;
+        touch.last = sum; touch.n = pts.length;
+        ctxRef.current.markGesture();
+      }
+    };
+    const moveTouch = (ev: TouchEvent) => {
+      if (!touch) return;
+      const pts = points(ev); const sum = touchSummary(pts);
+      if (touch.multi) {
+        ev.preventDefault();
+        if (pts.length > 1 && pts.length === touch.n) ctxRef.current.commit(pinchStep(ctxRef.current.viewRef.current, sizeRef.current, touch.last, sum));
+        touch.last = sum; touch.n = pts.length;
+      } else if (exceedsSlop(sum.x - touch.down.x, sum.y - touch.down.y)) {
+        // Inline: leave browser scrolling intact. Explicit fullscreen: pan.
+        if (fullscreen) {
+          ev.preventDefault();
+          if (touch.moved) ctxRef.current.commit(panBy(ctxRef.current.viewRef.current, sum.x - touch.last.x, sum.y - touch.last.y));
+        }
+        touch.moved = true;
+        ctxRef.current.markGesture();
+        touch.last = sum;
+      }
+    };
+    const endTouch = (ev: TouchEvent) => {
+      if (!ev.touches.length) { ctxRef.current.endGesture(); touch = null; }
+      else if (touch) { touch.n = ev.touches.length; touch.last = touchSummary(points(ev)); }
+    };
+    // A tap must still reach Pressable. Only scrolling/multitouch is suppressed.
+    const finishTouch = (ev: TouchEvent) => {
+      if (touch && !touch.multi && !touch.moved) {
+        if (!ev.touches.length) { touch = null; return; }
+      }
+      endTouch(ev);
+    };
+    node.addEventListener('touchstart', startTouch, { passive: false });
+    node.addEventListener('touchmove', moveTouch, { passive: false });
+    node.addEventListener('touchend', finishTouch);
+    node.addEventListener('touchcancel', endTouch);
     return () => {
       node.removeEventListener('wheel', onWheel);
       node.removeEventListener('keydown', onKey, true);
+      node.removeEventListener('touchstart', startTouch);
+      node.removeEventListener('touchmove', moveTouch);
+      node.removeEventListener('touchend', finishTouch);
+      node.removeEventListener('touchcancel', endTouch);
     };
   }, []);
 
   const onLayout = (e: LayoutChangeEvent) => {
     const next = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
+    const prev = sizeRef.current;
+    // Reveal extra geography below, not a shift of the world under the finger.
+    // Preserve the top-left world point and gesture baselines, never refit.
+    if (prev.w && prev.h && (prev.w !== next.w || prev.h !== next.h)) {
+      ctxRef.current.resize(prev, next);
+    }
+    sizeRef.current = next;
     setSize(next); ctxRef.current.reportSize(next, fullscreen); measure();
   };
   const chooseCenter = () => {
     const sz = sizeRef.current; const u = unitAt(ctxRef.current.viewRef.current, sz, sz.w / 2, sz.h / 2);
     ctxRef.current.tapPoint(fromUnit(u.x, u.y));
   };
-  const guarded = (fn: () => void) => () => { if (!ctxRef.current.guard()) fn(); };
+  const guarded = (fn: () => void) => () => { ctxRef.current.onInteraction?.(); if (!ctxRef.current.guard()) fn(); };
 
   // ---- Projection ----
   const W = worldSize(view.zoom);
@@ -490,7 +609,7 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
   const outside = !inCoverage(centerGeo);
   const rtl = arabic;
   const textDir = { textAlign: rtl ? 'right' : 'left', writingDirection: rtl ? 'rtl' : 'ltr' } as const;
-  const compact = !fullscreen && (height ?? 999) < 160;
+  const compact = !fullscreen && (ctx.compactHeight ?? height ?? 999) < 160;
 
   const backgroundTap = (e: GestureResponderEvent) => {
     if (ctx.guard()) return;
@@ -521,10 +640,17 @@ function Surface({ ctx, fullscreen, height }: { ctx: Ctx; fullscreen: boolean; h
       ref={hostRef}
       {...(WEB ? ({ dir: 'ltr', role: 'application', focusable: true, accessibilityHint: s.keyHelp } as object) : {})}
       style={[styles.container, fullscreen ? styles.flex : { height }, { backgroundColor: c.mapBase, borderColor: activeMode ? c.magenta : c.border },
-        WEB ? ({ userSelect: 'none', touchAction: 'none', outlineColor: c.purple } as object) : { direction: 'ltr' }]}
+        WEB ? ({ userSelect: 'none', touchAction: fullscreen ? 'none' : 'pan-y', overflowAnchor: 'none', outlineColor: c.purple } as object) : { direction: 'ltr' }]}
       onLayout={onLayout}
       accessibilityLabel={s.mapHint}
       testID={fullscreen ? 'campus-map-fullscreen' : 'campus-map'}
+      onTouchStart={WEB ? undefined : (e) => { ctxRef.current.onInteraction?.(); measure(); singleMoved.current = false; singleDown.current = touchPts(e, origin.current)[0] ?? null; }}
+      onTouchMove={WEB ? undefined : (e) => {
+        const p = touchPts(e, origin.current)[0]; const down = singleDown.current;
+        if (p && down && exceedsSlop(p.x - down.x, p.y - down.y)) { singleMoved.current = true; ctxRef.current.markGesture(); }
+      }}
+      onTouchEnd={WEB ? undefined : () => { if (singleMoved.current) ctxRef.current.endGesture(); singleDown.current = null; }}
+      onTouchCancel={WEB ? undefined : () => { ctxRef.current.endGesture(); singleDown.current = null; }}
       {...(WEB ? (webHandlers as object) : pan.panHandlers)}
     >
       {size.w ? <StreetLayer streets={streets} transform={vecTransform} scale={vScale} w={size.w} h={size.h} color={c.white} /> : null}
@@ -794,7 +920,7 @@ function CompactToolbar({ ctx, size }: { ctx: Ctx; size: Size }) {
     <View style={{ flexDirection: 'row', gap: 4 }}>
       {[...(ctx.parkingZones ?? [])].sort((a, b) => a.id.localeCompare(b.id)).map((z) => <Pressable key={z.id} testID={`map-parking-${z.label?.toLowerCase() ?? z.id.replace('parking-', '').toLowerCase()}`}
         accessibilityRole="button" accessibilityLabel={`${ctx.s.zone} ${z.label ?? z.id} (${ctx.s.simulated}), ${ctx.s.spaces(z.count, z.capacity)}, ${ctx.s.status[z.status] ?? z.status}`}
-        onPress={() => { if (!ctx.guard()) ctx.setCallout(ctx.callout?.kind === 'parking' && ctx.callout.id === z.id ? null : { kind: 'parking', id: z.id }); }}
+        onPress={() => { ctx.onInteraction?.(); if (!ctx.guard()) ctx.setCallout(ctx.callout?.kind === 'parking' && ctx.callout.id === z.id ? null : { kind: 'parking', id: z.id }); }}
         style={{ minHeight: 44, minWidth: 44, borderRadius: 10, borderWidth: 1, borderColor: zoneColor(z.status, c), justifyContent: 'center', alignItems: 'center', paddingHorizontal: 4, backgroundColor: c.card }}>
         <Text style={{ fontSize: 12, fontWeight: '800', color: zoneColor(z.status, c) }}>{z.label ?? z.id.replace('parking-', '')}</Text>
         <Text style={{ fontSize: 10, color: c.slate }}>{z.count}/{z.capacity}</Text>

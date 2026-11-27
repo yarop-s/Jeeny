@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, ArrowRight, ArrowUpDown, Award, ChevronDown, Clock3, Compass, Info, Languages, Map as MapIcon, MapPin, Menu, MessageSquareWarning, Navigation, ShieldCheck, Ticket, Wallet, X, Zap } from 'lucide-react-native';
 import { CampusMap } from '@/components/CampusMap';
 import { TerrainLegend } from '@/components/rider/TerrainLegend';
+import { useMapExpansion } from '@/components/rider/useMapExpansion';
 import { JeenyLogo } from '@/components/JeenyLogo';
 import { useColors } from '@/hooks/useColors';
 import { campusPlace } from '@/src/engine/journey';
@@ -70,7 +71,11 @@ export default function RiderHome() {
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);
     const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReducedMotion);
-    return () => sub.remove();
+    const media = Platform.OS === 'web' && typeof window !== 'undefined' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const sync = () => { if (media) setReducedMotion(media.matches); };
+    sync();
+    media?.addEventListener('change', sync);
+    return () => { sub.remove(); media?.removeEventListener('change', sync); };
   }, []);
 
   // Pause the simulation while backgrounded; resume only if no stop/fee step holds it paused.
@@ -188,11 +193,12 @@ export default function RiderHome() {
     }
   };
 
-  // ---- Responsive, non-scrolling layout ----
+  // ---- Responsive compact map; rider content grows in normal scroll flow. ----
   const topPad = Platform.OS === 'web' ? Math.max(insets.top, 67) : insets.top;
   const bottomPad = (Platform.OS === 'web' ? 34 : insets.bottom) + 8;
   const usable = winH - topPad - bottomPad;
   const mapH = Math.round(Math.min(210, Math.max(128, usable * 0.255 - 50)));
+  const mapExpansion = useMapExpansion(mapH, reducedMotion);
   const Arrow = ar ? ArrowLeft : ArrowRight;
   const BackIcon = ar ? ArrowRight : ArrowLeft;
   const mapPick = pickMode === 'dropoff' ? 'destination' : pickMode;
@@ -305,7 +311,7 @@ export default function RiderHome() {
             </Pressable>
           </ScrollView>
         ) : (
-          <View style={[styles.flex, styles.gap]}>
+          <ScrollView testID="rider-scroll" style={[styles.flex, Platform.OS === 'web' && { overflowAnchor: 'none' } as object]} contentContainerStyle={styles.riderContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {/* Where to */}
             <View style={styles.whereWrap}>
               <View style={[styles.where, { backgroundColor: c.card, borderColor: menuOpen ? c.purple : c.border }]}>
@@ -390,7 +396,9 @@ export default function RiderHome() {
                 pickMode={mapPick}
                 arabic={ar}
                 disabled={model.busy}
-                height={mapH}
+                height={mapExpansion.height}
+                compactHeight={mapH}
+                onInteraction={mapExpansion.expand}
                 labels={{ setPickup: t('setPickup'), setDest: t('setDest'), tilesOffline: t('tilesOffline'), demoPath: t('demoPath'), stations: t('stations'), close: t('close'), outside: t('outsideArea'), recenter: t('recenter') }}
                 onScooterPress={openPassport}
                 onPickStation={pickStation}
@@ -415,7 +423,17 @@ export default function RiderHome() {
                 </View>
               ) : null}
               </View>
+              <View style={styles.mapFooter}>
               <TerrainLegend />
+              {mapExpansion.expanded ? (
+                <Pressable testID="map-collapse" accessibilityRole="button" accessibilityLabel={ar ? 'تصغير الخريطة' : 'Collapse map'}
+                  onPress={(e) => { e.stopPropagation(); mapExpansion.collapse(); }}
+                  style={[styles.collapse, { borderColor: c.border, backgroundColor: c.card }]}>
+                  <ChevronDown size={16} color={c.purple} style={{ transform: [{ rotate: '180deg' }] }} />
+                  <Text style={[styles.chipText, { color: c.purple }]}>{ar ? 'تصغير' : 'Collapse'}</Text>
+                </Pressable>
+              ) : null}
+              </View>
             </View>
 
             {/* Mode bar */}
@@ -431,8 +449,8 @@ export default function RiderHome() {
               })}
             </View>
 
-            {/* Ride card fills the remaining space; never scrolls */}
-            <View pointerEvents={pickMode ? 'none' : 'auto'} accessibilityElementsHidden={!!pickMode} style={[styles.flex, styles.cardSlot, pickMode && { opacity: 0.45 }]}>
+            {/* Natural height keeps every action reachable as the map grows. */}
+            <View testID="ride-card-slot" pointerEvents={pickMode ? 'none' : 'auto'} accessibilityElementsHidden={!!pickMode} style={[styles.cardSlot, pickMode && { opacity: 0.45 }]}>
               {ride.status === 'feedback' ? (
                 <View style={[styles.banner, { backgroundColor: c.successSoft }]}>
                   <Text numberOfLines={2} style={[styles.muted, styles.flex, { color: c.success, textAlign: align }]}>{ride.feedback === 'broken' ? t('savedBroken') : t('savedSmooth')}</Text>
@@ -457,7 +475,7 @@ export default function RiderHome() {
                 <InstantCard model={model} notify={notify} openPassport={openPassport} onRequest={openRequest} onFree={openFree} />
               )}
             </View>
-          </View>
+          </ScrollView>
         )}
       </View>
 
@@ -503,7 +521,10 @@ const styles = StyleSheet.create({
   frame: { flex: 1, maxWidth: 560, width: '100%', alignSelf: 'center', gap: 8 },
   gap: { gap: 8 },
   flex: { flex: 1, minWidth: 0 },
-  cardSlot: { gap: 8, overflow: 'hidden' },
+  cardSlot: { gap: 8, flexShrink: 0 },
+  riderContent: { gap: 8, paddingBottom: 12 },
+  mapFooter: { gap: 4 },
+  collapse: { minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderRadius: 12, alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 42, zIndex: 40 },
   accountMenu: { position: 'absolute', top: 48, width: 280, borderRadius: 22, borderWidth: 1, padding: 6, gap: 2, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 12 },
   profile: { borderRadius: 17, padding: 11, gap: 10, marginBottom: 4 },

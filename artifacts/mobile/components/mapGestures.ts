@@ -31,6 +31,11 @@ export function panBy(v: Viewport, dx: number, dy: number): Viewport {
   const W = worldSize(v.zoom);
   return { zoom: v.zoom, cx: v.cx - dx / W, cy: v.cy - dy / W };
 }
+/** Reveal new area at the bottom/right without moving existing hit targets. */
+export function resizeViewport(v: Viewport, before: Size, after: Size): Viewport {
+  const W = worldSize(v.zoom);
+  return { ...v, cx: v.cx + (after.w - before.w) / (2 * W), cy: v.cy + (after.h - before.h) / (2 * W) };
+}
 /** Keeps the unit point under (fx, fy) fixed while zooming. */
 export function zoomAround(v: Viewport, s: Size, fx: number, fy: number, next: number): Viewport {
   const zoom = clampZoom(next);

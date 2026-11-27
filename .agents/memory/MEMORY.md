@@ -3,3 +3,4 @@
 - [Expo preview refresh](expo-preview-refresh.md) — Contract edits can leave stale hook identities in Fast Refresh; distinguish hot-session errors from cold-load failures.
 - [Browser test prerequisites](browser-test-prerequisites.md) — Chromium needs separate Nix libraries; remote key commands can leave physical-key delivery unverified.
 - [Terrain modeling authorization](terrain-provenance.md) — Unsupported streets intentionally fail terrain checks; preserve paid terms rather than invent elevations to keep them eligible.
+- [Inline map interaction](inline-map-interaction.md) — Rider scrolling overrides older fixed-layout constraints; expansion must not move controls away before release.
