@@ -163,7 +163,7 @@ test('rapid pass purchase taps debit the weekly pass price once', async () => {
   assert.equal(getContext().state.walletJod, Number((initialWallet - 1.25).toFixed(2)));
 });
 
-test('confirming one reported incident credits the wallet once', async () => {
+test('rider cannot review an incident, release a scooter, or award report credit', async () => {
   const initialWallet = 2;
   const getContext = await mountProvider({
     walletJod: initialWallet,
@@ -181,13 +181,11 @@ test('confirming one reported incident credits the wallet once', async () => {
     }],
   });
 
-  await act(async () => {
-    getContext().confirmHillReport();
-    getContext().confirmHillReport();
-  });
-
-  assert.equal(getContext().state.walletJod, 2.75);
-  assert.equal(getContext().state.ride.incidentApproved, true);
+  assert.equal('confirmHillReport' in getContext(), false);
+  assert.equal('runMaintenanceCheck' in getContext(), false);
+  assert.equal(getContext().state.walletJod, initialWallet);
+  assert.equal(getContext().state.ride.incidentApproved, false);
+  assert.equal(getContext().state.incidents[0].status, 'pending');
 });
 
 test('each eligible ride can claim each available reward only once', async () => {

@@ -44,8 +44,9 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 
 - English-first UI with a saved Arabic toggle and mirrored rider controls.
 - Light mode only, with white/light-gray surfaces, magenta actions, and purple ride cards.
-- Instant scooter matching, Route A/B comparison, lecture reservations, and My Trips.
-- Simulated active ride progress, incident credit, modeled detour, and broken-unit maintenance.
+- Scooter-only Instant/Route matching, measured Route A/B comparison, selected future-time reservations, and read-only My Trips with report submission.
+- Simulated destination/free rides, confirmed flexible-location fees and drop-off changes, smooth map movement, and persisted scooter endpoints.
+- Reports remain pending without authenticated staff confirmation. Rider screens and context expose no incident review, telemetry verification, or maintenance/release controls. FleetOS is not implemented in this workspace; do not claim local reports are synchronized.
 - Campus Pass savings, reward claims, terrain quiz, and scooter passports.
 
 ## Gotchas
@@ -53,6 +54,7 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 - Do not add native map or heavy chart packages; use SVG. Additional app libraries are restricted to Expo packages, AsyncStorage, SVG, and lucide-react-native.
 - Do not add fleet dashboards or AI X-Ray screens, fake phone frames, or device-status decorations.
 - Keep monetary state changes single-shot and check eligibility again before starting prepaid rides.
+- Keep both main ride modes non-scrolling; move complex confirmations into short secondary steps. Flexible-location amounts and station boundaries are configurable demo assumptions, never official Jeeny policy.
 - Native exports go in `/generated-artifacts/`, excluded from Git and publication.
 
 ## Pointers

@@ -4,6 +4,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
 import { localTimeZone, parseLocalSchedule } from '@/src/engine/scheduling';
+import type { FareQuote } from '@/src/engine/pricing';
+import { FareCause, FareLines } from './FeeModal';
 import { Button, Num, dirProps, jod, tapFeedback, useCopy } from './kit';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -12,7 +14,7 @@ const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'ما
 const DAYS_EN = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const DAYS_AR = ['أحد', 'اثن', 'ثلا', 'أرب', 'خمي', 'جمع', 'سبت'];
 
-export interface ScheduleSummary { routeLabel: string; distance: string; minutes: string; fareJod: number }
+export interface ScheduleSummary { routeLabel: string; distance: string; minutes: string; fareJod: number; quote?: FareQuote }
 
 /** Secondary full-screen date/time picker. Saves only on explicit confirmation. */
 export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMotion, disabled }: {
@@ -121,7 +123,7 @@ export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMot
               <Line label={t('timeZone')} value={localTimeZone(at ?? Date.now())} />
               <Line label={t('distance')} value={`${summary.distance} · ${summary.minutes}`} />
               <View style={[styles.div, { backgroundColor: c.border }]} />
-              <Line label={t('fare')} value={jod(summary.fareJod)} strong />
+              {summary.quote ? <><FareLines quote={summary.quote} dense /><FareCause quote={summary.quote} /></> : <Line label={t('fare')} value={jod(summary.fareJod)} strong />}
               <Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>{t('prepaidSim')}</Text>
             </View>
           )}

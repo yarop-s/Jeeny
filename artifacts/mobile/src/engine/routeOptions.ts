@@ -1,7 +1,7 @@
 import { SCOOTERS, assessScooter, type RouteId } from './physics';
-import { calculateFare, type FareQuote } from './pricing';
+import { type FareQuote } from './pricing';
 import type { ResolvedJourney } from './journey';
-import { hasActivePass, plannedRoute, type RiderState } from '../state/RiderContext';
+import { fareQuote, plannedRoute, type RiderState } from '../state/RiderContext';
 export { bookingCandidates } from '../state/RiderContext';
 
 export interface RouteOption {
@@ -38,13 +38,13 @@ export function compareRouteValues<T extends { available: boolean; displayMinute
 export function routeOptions(state: RiderState): RouteOption[] {
   const candidates = SCOOTERS.filter((scooter) => !state.brokenScooterIds.includes(scooter.id) &&
     !state.bookings.some((booking) => booking.status === 'booked' && booking.reservedScooterId === scooter.id));
-  return compareRouteValues((['A', 'B'] as RouteId[]).map((id) => {
+  return compareRouteValues(((state.freeRide ? ['A'] : ['A', 'B']) as RouteId[]).map((id) => {
     const route = plannedRoute(state, id);
-    const quote = calculateFare(route.distanceKm, hasActivePass(state), state.walkAndSave);
+    const quote = fareQuote({ ...state, routeId: id });
     return {
       id, route, quote, available: route.available,
       safe: route.available && candidates.some((scooter) => assessScooter(scooter, route, state.riderWeightKg, state.weather).eligible),
-      displayMinutes: quote.minutes.toFixed(1), displayDistance: route.distanceKm.toFixed(2),
+      displayMinutes: quote.minutes.toFixed(1), displayDistance: quote.distanceKm.toFixed(2),
     };
   }));
 }

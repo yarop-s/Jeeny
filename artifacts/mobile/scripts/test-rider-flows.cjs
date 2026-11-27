@@ -234,15 +234,11 @@ async function finish(harness, feedback) {
   const routeA = journey.journeyRoute('A', 'ASU', 'SHAFA');
   const baseFare = pricing.calculateFare(routeA.distanceKm).fareJod;
   const afterStart = pricing.roundJod(3.25 - baseFare);
-  const afterCredit = pricing.roundJod(afterStart + 0.75);
-  check('shared fares match the requested distance, pass and car examples', () => {
+  const afterCredit = afterStart; // No rider-authorized review credit.
+  check('shared scooter fares retain calibrated distance and pass examples without car comparisons', () => {
     assert.equal(pricing.calculateFare(1.2).fareJod, 0.45);
     assert.equal(pricing.calculateFare(1.2, true).fareJod, 0.27);
-    assert.equal(pricing.calculateFare(1.2).carEstimateJod, 1.1);
-    assert.equal(pricing.calculateFare(1.2).savingsJod, 0.65);
-    assert.equal(pricing.calculateFare(1.2, true).savingsJod, 0.83);
     assert.equal(pricing.calculateFare(1.8).fareJod, 0.6);
-    assert.equal(pricing.calculateFare(1.8).carEstimateJod, 1.25);
   });
   check('route distance, energy, duration and fare come from measured street geometry', () => {
     assert.ok(Math.abs(routeA.distanceKm * 1000 - streets.geometryMetres(routeA.geometry)) < 0.001);
@@ -326,13 +322,12 @@ async function finish(harness, feedback) {
     assert.equal(h.value.state.walletJod, afterStart);
   });
   await h.tick(4000);
-  h.value.confirmHillReport();
-  h.value.confirmHillReport();
   await h.settle();
-  check('operator review credits a new report once', () => {
+  check('pending reports never auto-approve and the rider has no review capability', () => {
     assert.equal(h.value.state.walletJod, afterCredit);
-    assert.equal(h.value.state.incidents[0].status, 'approved');
-    assert.equal(h.value.state.incidents[0].creditAwarded, true);
+    assert.equal(h.value.state.incidents[0].status, 'pending');
+    assert.equal(h.value.state.incidents[0].creditAwarded, false);
+    assert.equal(h.value.confirmHillReport, undefined);
   });
   await finish(h, 'smooth');
   const completed = h.value.state.trips[0];
@@ -370,14 +365,11 @@ async function finish(harness, feedback) {
   h = await fresh(savedTrip);
   check('trip, report, reward claims and wallet survive reload', () => {
     assert.equal(h.value.state.trips[0].id, completed.id);
-    assert.equal(h.value.state.incidents[0].status, 'approved');
+    assert.equal(h.value.state.incidents[0].status, 'pending');
     assert.equal(h.value.state.rewardPoints, 35);
     assert.equal(h.value.state.walletJod, afterCredit);
     assert.equal(h.value.state.scooterPositions.B.placeId, 'SHAFA');
     assert.equal(h.value.state.scooterPositions.B.longitude, journey.campusPlace('SHAFA').longitude);
-    assert.equal(rider.tripEstimatedSavings(completed), pricing.calculateFare(routeA.distanceKm).savingsJod);
-    assert.equal(rider.tripEstimatedSavings({ ...completed, feedback: 'broken' }), null);
-    assert.equal(rider.tripEstimatedSavings({ ...completed, distanceKm: undefined }), null);
   });
   await h.act('resetRide');
   await assigned(h);
@@ -388,7 +380,7 @@ async function finish(harness, feedback) {
   await h.tick(4000);
   check('a report of the same hill on another ride does not earn new credit', () => {
     assert.equal(h.value.state.walletJod, balanceBeforeDuplicateReview);
-    assert.equal(h.value.state.incidents[0].status, 'rejected');
+    assert.equal(h.value.state.incidents[0].status, 'pending');
   });
   h.destroy();
 
@@ -439,10 +431,10 @@ async function finish(harness, feedback) {
   await h.act('resetRide');
   await h.act('requestRide', 'B');
   check('grounded unit cannot be dispatched', () => assert.equal(h.value.state.ride.status, 'idle'));
-  await h.act('runMaintenanceCheck', 'B');
-  check('simulated maintenance check is required before release', () => {
-    assert.equal(h.value.state.brokenScooterIds.length, 0);
-    assert.equal(h.value.state.incidents[0].status, 'cleared');
+  check('rider cannot perform maintenance or release a grounded scooter', () => {
+    assert.equal(h.value.runMaintenanceCheck, undefined);
+    assert.equal(h.value.state.brokenScooterIds.includes('B'), true);
+    assert.equal(h.value.state.incidents[0].status, 'service-required');
   });
   h.destroy();
 
@@ -566,7 +558,7 @@ async function finish(harness, feedback) {
     assert.equal(h.value.state.trips[0].distanceKm, undefined);
     assert.equal(h.value.state.trips[0].unlockFeeJod, undefined);
     assert.equal(h.value.state.scooterPositions.B.placeId, 'SHAFA');
-    assert.equal(rider.tripEstimatedSavings(h.value.state.trips[0]), null);
+    assert.equal('carEstimateJod' in pricing.calculateFare(1.2), false);
     assert.equal(h.value.state.originId, 'ASU');
   });
   await h.act('setDestination', 'ENGINEERING');
@@ -693,6 +685,193 @@ async function finish(harness, feedback) {
     assert.equal(compared[0].faster && compared[0].cheaper, true);
     assert.equal(compared[0].displayDistance, '0.48');
     assert.equal(compared[1].displayDistance, '0.83');
+  });
+  h.destroy();
+  h = await fresh();
+  const flex = load('src/engine/locationFees.ts');
+  const customPoints = routeA.geometry.filter((p) => journey.CAMPUS_PLACES.every((station) => streets.metres(station, p) > 60));
+  const customPickup = customPoints[0];
+  const customDrop = customPoints[customPoints.length - 1];
+  assert.ok(customPickup && customDrop);
+  await h.act('setCustomPoint', 'pickup', customPickup);
+  await h.act('setCustomPoint', 'destination', customDrop);
+  const flexibleQuote = rider.fareQuote(h.value.state);
+  check('custom connected pickup and drop-off use measured streets and transparent configured fees', () => {
+    assert.equal(h.value.state.originId, 'CUSTOM');
+    assert.equal(h.value.state.destinationId, 'CUSTOM');
+    assert.equal(flexibleQuote.pickupFlexFeeJod, flex.FLEX_LOCATION_DEMO.pickupJod);
+    assert.equal(flexibleQuote.dropoffFlexFeeJod, flex.FLEX_LOCATION_DEMO.dropoffJod);
+    assert.equal(flexibleQuote.fareJod, pricing.roundJod(flexibleQuote.rideFareJod + .20));
+    assert.equal(flexibleQuote.distanceKm, rider.plannedRoute(h.value.state).distanceKm);
+  });
+  const originalPickup = h.value.state.originPoint;
+  await h.act('swapDirection');
+  check('custom direction swap exchanges actual coordinates, not just labels', () => {
+    assert.equal(h.value.state.destinationPoint.latitude, originalPickup.latitude);
+    assert.equal(h.value.state.originPoint.latitude, customDrop.latitude);
+  });
+  await h.act('swapDirection');
+  await h.act('setCustomPoint', 'destination', { latitude: 0, longitude: 0 });
+  check('outside-coverage selection never replaces the supported point or invents a route', () => {
+    assert.equal(h.value.state.destinationPoint.latitude, customDrop.latitude);
+  });
+  await h.act('requestRide', 'B');
+  await h.act('requestRide', 'B', flexibleQuote.fareJod + .01);
+  check('flexible fees require the exact explicitly confirmed total before requesting', () => {
+    assert.equal(h.value.state.ride.status, 'idle');
+    assert.equal(h.value.state.walletJod, 3.25);
+  });
+  await h.act('requestRide', 'B', flexibleQuote.fareJod);
+  await h.tick(1300);
+  await h.act('startAssignedRide');
+  await h.act('setSimulationPaused', true);
+  check('confirmed flexible total is the exact one-time starting wallet charge', () => {
+    assert.equal(h.value.state.ride.status, 'active');
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - flexibleQuote.fareJod));
+  });
+  const beforeDropChange = h.value.state.walletJod;
+  const dropPreview = rider.previewDropOff(h.value.state, journey.campusPlace('ENGINEERING'));
+  assert.ok(dropPreview);
+  await h.act('changeDropOff', dropPreview.point, dropPreview.quote.fareJod + .01);
+  check('an unconfirmed or stale active drop-off quote changes neither destination nor wallet', () => {
+    assert.equal(h.value.state.walletJod, beforeDropChange);
+    assert.equal(h.value.state.destinationPoint.latitude, customDrop.latitude);
+  });
+  await h.act('changeDropOff', dropPreview.point, dropPreview.quote.fareJod);
+  check('confirmed active drop-off charges or refunds only the displayed difference', () => {
+    assert.equal(h.value.state.walletJod, pricing.roundJod(beforeDropChange - dropPreview.additionalCharge));
+    assert.equal(h.value.state.ride.fareJod, dropPreview.quote.fareJod);
+    assert.equal(h.value.state.ride.journey.distanceKm, dropPreview.route.distanceKm);
+    assert.equal(h.value.state.ride.request.pricing.dropoffFlexFeeJod, 0);
+  });
+  await finish(h, 'smooth');
+  const customTrip = h.value.state.trips[0];
+  check('custom endpoint, measured distance and confirmed fee breakdown survive in trip history', () => {
+    assert.equal(customTrip.fareJod, dropPreview.quote.fareJod);
+    assert.equal(customTrip.distanceKm, dropPreview.route.distanceKm);
+    assert.equal(h.value.state.scooterPositions.B.latitude, dropPreview.point.latitude);
+  });
+  const reportWallet = h.value.state.walletJod;
+  await h.act('submitTripReport', customTrip.id, 'brakes');
+  await h.act('submitTripReport', customTrip.id, 'brakes');
+  await h.tick(5000);
+  check('post-trip safety reports persist pending locally, ground the unit, and never self-award credit', () => {
+    assert.equal(h.value.state.incidents.length, 1);
+    assert.equal(h.value.state.incidents[0].status, 'pending');
+    assert.equal(h.value.state.incidents[0].syncStatus, 'local-only');
+    assert.equal(h.value.state.brokenScooterIds.includes('B'), true);
+    assert.equal(h.value.state.walletJod, reportWallet);
+    assert.equal(h.value.state.trips[0].fareJod, customTrip.fareJod);
+  });
+  h.destroy();
+  h = await fresh();
+  await h.act('setFreeRide', true);
+  const unlockQuote = rider.fareQuote(h.value.state);
+  check('free ride has no priced destination and quotes only unlock plus any pickup fee', () => {
+    assert.equal(unlockQuote.distanceKm, 0);
+    assert.equal(unlockQuote.minutes, 0);
+    assert.equal(unlockQuote.fareJod, .15);
+    assert.equal(unlockQuote.dropoffFlexFeeJod, 0);
+  });
+  await h.act('requestRide', 'B', unlockQuote.fareJod);
+  await h.tick(1300);
+  await h.act('startAssignedRide');
+  await h.tick(3000);
+  await h.act('setSimulationPaused', true);
+  const stoppedPrefix = journey.geometryPrefix(rider.plannedRoute(h.value.state).geometry, h.value.state.ride.progress);
+  const freeQuote = rider.freeRideQuote(h.value.state);
+  check('free simulated movement, elapsed minutes, travelled distance and current quote agree', () => {
+    assert.equal(h.value.state.ride.freeRide, true);
+    assert.equal(h.value.state.walletJod, 3.10);
+    assert.ok(freeQuote.distanceKm > 0);
+    assert.ok(Math.abs(freeQuote.minutes * 60 - h.value.state.ride.elapsedSeconds) < .001);
+    assert.equal(freeQuote.distanceKm, streets.geometryMetres(stoppedPrefix) / 1000);
+  });
+  await h.act('finishFreeRide', freeQuote.fareJod + .01);
+  check('free ending rejects an unconfirmed total without charging', () => assert.equal(h.value.state.walletJod, 3.10));
+  await h.act('finishFreeRide', freeQuote.fareJod);
+  check('confirmed free ending charges only the unpaid amount and freezes the actual endpoint', () => {
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - freeQuote.fareJod));
+    assert.equal(h.value.state.ride.progress, 1);
+    assert.equal(h.value.state.ride.journey.destinationPoint.latitude, stoppedPrefix.at(-1).latitude);
+  });
+  await h.act('finishRide', 'smooth');
+  const freeTrip = h.value.state.trips[0];
+  const freeSaved = h.saved;
+  h.destroy();
+  h = await fresh(freeSaved);
+  check('free receipt and actual scooter stopping point persist unchanged after reload', () => {
+    assert.equal(h.value.state.trips[0].distanceKm, freeQuote.distanceKm);
+    assert.equal(h.value.state.trips[0].fareJod, freeQuote.fareJod);
+    assert.equal(h.value.state.scooterPositions.B.latitude, freeTrip.journey.destinationPoint.latitude);
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - freeQuote.fareJod));
+  });
+  h.destroy();
+  check('all fee and discount rows add up exactly to the confirmed currency total', () => {
+    for (const distance of [.48, 1.55, 2, 3]) {
+      const q = pricing.calculateFare(distance, true, true, { pickup: .1, dropoff: .1 });
+      assert.equal(pricing.roundJod(q.standardFareJod - q.passDiscountJod - q.walkDiscountJod + .2), q.fareJod);
+    }
+  });
+  h = await fresh();
+  await h.act('setFreeRide', true);
+  await h.act('requestRide', 'B', rider.fareQuote(h.value.state).fareJod);
+  await h.tick(1300);
+  await h.act('startAssignedRide');
+  await h.tick(1000);
+  await h.act('setSimulationPaused', true);
+  const chosenStop = rider.previewDropOff(h.value.state, journey.campusPlace('ENGINEERING'));
+  assert.ok(chosenStop);
+  const pointBefore = journey.geometryPrefix(rider.plannedRoute(h.value.state).geometry, h.value.state.ride.progress).at(-1);
+  await h.act('changeDropOff', chosenStop.point, chosenStop.quote.fareJod);
+  check('a free rider can confirm a specific stopping point and its additional cost', () => {
+    assert.equal(h.value.state.freeRide, false);
+    assert.equal(h.value.state.ride.freeRide, false);
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - chosenStop.quote.fareJod));
+    const pointAfter = journey.geometryPrefix(rider.plannedRoute(h.value.state).geometry, h.value.state.ride.progress).at(-1);
+    assert.ok(streets.metres(pointBefore, pointAfter) < .01);
+  });
+  await finish(h, 'smooth');
+  check('chosen free-ride endpoint persists as the used scooter location without teleporting', () => {
+    assert.equal(h.value.state.trips[0].fareJod, chosenStop.quote.fareJod);
+    assert.equal(h.value.state.scooterPositions.B.latitude, chosenStop.point.latitude);
+  });
+  h.destroy();
+  h = await fresh();
+  await h.act('setCustomPoint', 'pickup', customPickup);
+  const bookedCustomQuote = rider.fareQuote(h.value.state);
+  await h.act('reserveRoute', 'A', bookedCustomQuote.fareJod, Date.now() + 86_400_000);
+  check('scheduled custom pickup stores and charges exactly the confirmed flexible fee', () => {
+    assert.equal(h.value.state.bookings[0].pricing.pickupFlexFeeJod, .10);
+    assert.equal(h.value.state.bookings[0].journey.originPoint.latitude, customPickup.latitude);
+    assert.equal(h.value.state.walletJod, pricing.roundJod(3.25 - bookedCustomQuote.fareJod));
+  });
+  await h.act('cancelBooking', h.value.state.bookings[0].id);
+  check('scheduled cancellation refunds the full fare including all prepaid flexible fees once', () => assert.equal(h.value.state.walletJod, 3.25));
+  h.destroy();
+  h = await fresh();
+  await h.act('setDestination', 'ASU');
+  check('selecting a destination never silently moves pickup or invents a zero-length street route', () => {
+    assert.equal(h.value.state.originId, 'ASU');
+    assert.equal(h.value.state.destinationId, 'ASU');
+    assert.equal(rider.plannedRoute(h.value.state).available, false);
+  });
+  await h.act('setFreeRide', true);
+  await h.act('requestRide', 'B', .15);
+  await h.tick(1300);
+  await h.act('startAssignedRide');
+  await h.act('setSimulationPaused', true);
+  await h.act('finishFreeRide', .15);
+  await h.act('finishRide', 'smooth');
+  check('a free ride can start without a destination and end immediately without a second unlock', () => {
+    assert.equal(h.value.state.walletJod, 3.10);
+    assert.equal(h.value.state.trips[0].distanceKm, 0);
+    assert.equal(h.value.state.trips[0].fareJod, .15);
+    assert.equal(h.value.state.scooterPositions.B.placeId, 'ASU');
+  });
+  check('approved station endpoints retain their names and custom endpoints without coordinates are unavailable', () => {
+    assert.equal(journey.placeIdAt(journey.campusPlace('SPORTS')), 'SPORTS');
+    assert.equal(journey.journeyRoute('A', 'CUSTOM', 'SHAFA').available, false);
   });
   h.destroy();
   console.log(`\n${checks} rider-flow checks passed.`);

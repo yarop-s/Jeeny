@@ -26,6 +26,7 @@ export interface RideRequestSnapshot {
   startingChargePercent: number;
   journey?: JourneySnapshot;
   pricing?: FareQuote;
+  freeRide?: boolean;
 }
 
 export interface IncidentSnapshot {
@@ -49,6 +50,8 @@ export interface TerrainIncident {
   snapshot: IncidentSnapshot;
   creditAwarded: boolean;
   createdAt: number;
+  category?: 'steep-hill' | 'weak-scooter' | 'brakes' | 'flat-tire' | 'other';
+  syncStatus?: 'local-only';
 }
 
 export interface TerrainFitRepository {

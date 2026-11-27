@@ -12,10 +12,12 @@ import {
 } from '@/src/engine/physics';
 import type { RouteId, TerrainWeather } from '@/src/engine/physics';
 import {
-  campusPlace, isDownhill, isPlaceId, journeyRoute, walkingJourney, snapshotRoute,
-  type DistanceScenario, type JourneySnapshot, type PlaceId, type ScooterPosition, type ResolvedJourney,
+  campusPlace, isDownhill, isPlaceId, journeyRoute, walkingJourney, snapshotRoute, endpoint, supportedPoint, freeJourney, geometryPrefix, placeIdAt,
+  type DistanceScenario, type JourneySnapshot, type PlaceId, type ScooterPosition, type ResolvedJourney, type MapCoordinate,
 } from '@/src/engine/journey';
-import { calculateFare, carEstimate, roundJod, type FareQuote } from '@/src/engine/pricing';
+import { campusStreetPath, geometryMetres, metres } from '@/src/engine/campusStreets';
+import { locationFees } from '@/src/engine/locationFees';
+import { calculateFare, roundJod, type FareQuote } from '@/src/engine/pricing';
 import { isFutureSchedule, localTimeZone } from '@/src/engine/scheduling';
 import {
   localTerrainFitRepository,
@@ -86,6 +88,9 @@ export interface CompletedTrip {
 }
 
 interface RideProgress {
+  freeRide?: boolean;
+  elapsedSeconds?: number;
+  paidJod?: number;
   status: RideStatus;
   scooterId: string | null;
   segment: number;
@@ -110,6 +115,10 @@ interface RideProgress {
 }
 
 export interface RiderState {
+  freeRide: boolean;
+  simulationPaused?: boolean;
+  originPoint?: MapCoordinate;
+  destinationPoint?: MapCoordinate;
   /** Internal, non-persisted planning override for an existing prepaid snapshot. */
   planningJourney?: JourneySnapshot;
   language: Language;
@@ -139,6 +148,7 @@ export interface RiderState {
 }
 
 const INITIAL_STATE: RiderState = {
+  freeRide: false,
   language: 'en',
   riderWeightKg: 75,
   weather: 'dry',
@@ -202,11 +212,16 @@ interface RiderContextValue {
   setPickup: (placeId: PlaceId) => void;
   setDestination: (placeId: PlaceId) => void;
   swapDirection: () => void;
-  requestRide: (scooterId: string) => void;
+  requestRide: (scooterId: string, expectedTotal?: number) => void;
+  setCustomPoint: (mode: 'pickup' | 'destination', point: MapCoordinate) => Promise<boolean>;
+  setFreeRide: (enabled: boolean) => void;
+  setSimulationPaused: (paused: boolean) => void;
+  changeDropOff: (point: MapCoordinate, expectedTotal: number) => Promise<boolean>;
+  finishFreeRide: (expectedTotal: number) => Promise<boolean>;
+  submitTripReport: (tripId: string, category: NonNullable<TerrainIncident['category']>) => Promise<boolean>;
   startAssignedRide: () => void;
   advanceRide: () => void;
   reportHill: () => void;
-  confirmHillReport: () => void;
   activateRecovery: () => void;
   finishRide: (feedback: RideFeedback) => void;
   reserveRoute: (routeId: RouteId, fareJod: number, scheduledAt?: number) => Promise<boolean>;
@@ -218,7 +233,6 @@ interface RiderContextValue {
   claimParkingReward: (rideId: string) => void;
   answerQuiz: (isCorrect: boolean) => void;
   confirmParking: (rideId: string) => void;
-  runMaintenanceCheck: (scooterId: string) => void;
   resetRide: () => void;
 }
 
@@ -233,12 +247,40 @@ export function quotedFare(state: RiderState) {
 }
 
 export function fareQuote(state: RiderState) {
-  return calculateFare(plannedRoute(state).distanceKm, hasActivePass(state), state.walkAndSave);
+  const fees = locationFees(endpoint(state, 'pickup'), state.freeRide ? undefined : endpoint(state, 'destination'));
+  return calculateFare(state.freeRide ? 0 : plannedRoute(state).distanceKm, hasActivePass(state), state.walkAndSave, fees);
 }
 
-export function tripEstimatedSavings(trip: CompletedTrip): number | null {
-  if (trip.feedback === 'broken' || typeof trip.distanceKm !== 'number' || trip.distanceKm <= 0) return null;
-  return roundJod(carEstimate(trip.distanceKm) - trip.fareJod);
+export function freeRideQuote(state: RiderState) {
+  const route = plannedRoute(state);
+  const prefix = geometryPrefix(route.geometry, state.ride.progress);
+  const origin = state.ride.request?.journey?.originPoint ?? endpoint(state, 'pickup');
+  const stop = prefix[prefix.length - 1] ?? origin;
+  return calculateFare(geometryMetres(prefix) / 1000, state.ride.request?.pricing?.passDiscount ?? hasActivePass(state), false, locationFees(origin, stop));
+}
+
+export function previewDropOff(state: RiderState, rawPoint: MapCoordinate) {
+  if (state.ride.status !== 'active' || !state.ride.request) return null;
+  const point = supportedPoint(rawPoint);
+  if (!point) return null;
+  const previous = plannedRoute(state);
+  const prefix = geometryPrefix(previous.geometry, state.ride.progress);
+  const currentPoint = prefix[prefix.length - 1];
+  if (!currentPoint) return null;
+  // Finish the already occupied street edge, rather than drawing a shortcut to a nearest node.
+  const nextNode = previous.geometry[prefix.length - 1] ?? currentPoint;
+  const tail = metres(nextNode, point) < 0.01 ? [nextNode] : campusStreetPath(nextNode, point, state.ride.routeId === 'B');
+  if (!tail) return null;
+  const geometry = [...prefix, nextNode, ...tail.slice(1)];
+  const route: ResolvedJourney = { ...previous, geometry, walkingGeometry: [], distanceKm: geometryMetres(geometry) / 1000, available: geometry.length > 1 };
+  const request = state.ride.request;
+  const origin = request.journey?.originPoint ?? endpoint(state, 'pickup');
+  const quote = calculateFare(route.distanceKm, request.pricing?.passDiscount ?? false, request.pricing?.walkDiscount ?? false, locationFees(origin, point));
+  const scooter = SCOOTERS.find((s) => s.id === state.ride.scooterId);
+  if (!scooter || state.brokenScooterIds.includes(scooter.id)) return null;
+  const assessment = assessScooter(scooter, route, state.riderWeightKg, state.weather);
+  if (!assessment.eligible) return null;
+  return { route, quote, assessment, additionalCharge: roundJod(quote.fareJod - state.ride.fareJod), point };
 }
 
 export function hasActivePass(state: RiderState) {
@@ -255,7 +297,9 @@ export function plannedRoute(state: RiderState, routeId = state.routeId, walking
     ? state.ride.journey ?? state.ride.request?.journey : undefined;
   const snapshot = state.planningJourney ?? activeSnapshot;
   if (snapshot && (!snapshot.route || snapshot.route.id === routeId)) return snapshotRoute(snapshot, routeId);
-  const profile = journeyRoute(routeId, origin ?? (reverse ? 'SHAFA' : 'ASU'), destination ?? (reverse ? 'ASU' : 'SHAFA'));
+  if (state.freeRide && !state.planningJourney) return freeJourney(endpoint(state, 'pickup'));
+  const profile = journeyRoute(routeId, origin ?? (reverse ? 'SHAFA' : 'ASU'), destination ?? (reverse ? 'ASU' : 'SHAFA'),
+    useCurrentEndpoints ? state.originPoint : state.destinationPoint, useCurrentEndpoints ? state.destinationPoint : state.originPoint);
   return walking ? walkingJourney(profile, state.weather === 'wet' ? 5 : 6) : profile;
 }
 
@@ -266,6 +310,8 @@ function snapshotJourney(state: RiderState, route = plannedRoute(state)): Journe
     distanceScenario: 'route',
     distanceKm: route.distanceKm,
     route,
+    originPoint: endpoint(state, 'pickup'),
+    destinationPoint: endpoint(state, 'destination'),
   };
 }
 
@@ -276,6 +322,9 @@ function stateForJourney(state: RiderState, snapshot?: JourneySnapshot): RiderSt
     originId: snapshot.originId,
     destinationId: snapshot.destinationId,
     distanceScenario: snapshot.distanceScenario,
+    originPoint: snapshot.originPoint,
+    destinationPoint: snapshot.destinationPoint,
+    freeRide: false,
     reverseDirection: isDownhill(snapshot.originId, snapshot.destinationId),
   } : state;
 }
@@ -362,8 +411,8 @@ export function RiderProvider({
           const recordedTrips = Array.isArray(parsed.trips) ? [...parsed.trips].sort((a, b) => b.completedAt - a.completedAt) : [];
           for (const trip of recordedTrips) {
             const endpoint = trip.destinationId ?? trip.destinationZone;
-            if (!restoredPositions[trip.scooterId] && isPlaceId(endpoint)) {
-              const place = campusPlace(endpoint);
+            if (!restoredPositions[trip.scooterId] && isPlaceId(endpoint) && (endpoint !== 'CUSTOM' || trip.journey?.destinationPoint)) {
+              const place = trip.journey?.destinationPoint ?? campusPlace(endpoint);
               restoredPositions[trip.scooterId] = {
                 latitude: place.latitude, longitude: place.longitude,
                 placeId: endpoint, updatedAt: trip.completedAt,
@@ -407,6 +456,7 @@ export function RiderProvider({
             originId: isPlaceId(parsed.originId) ? parsed.originId : parsed.reverseDirection ? 'SHAFA' : 'ASU',
             destinationId: isPlaceId(parsed.destinationId) ? parsed.destinationId : parsed.reverseDirection ? 'ASU' : 'SHAFA',
             distanceScenario: 'route',
+            simulationPaused: false,
             scooterPositions: restoredPositions,
             passExpiresAt: typeof parsed.passExpiresAt === 'number' ? parsed.passExpiresAt : null,
             ride: parsedRide,
@@ -484,17 +534,19 @@ export function RiderProvider({
 
   const setPickup = useCallback((originId: PlaceId) => {
     void commitState((current) => {
-      if (isRideBusy(current) || !isPlaceId(originId) || originId === current.originId) return null;
-      const destinationId = current.destinationId === originId ? current.originId : current.destinationId;
-      return { ...current, originId, destinationId, reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
+      if (isRideBusy(current) || !isPlaceId(originId) || originId === 'CUSTOM' || originId === current.originId) return null;
+      const destinationId = current.destinationId;
+      return { ...current, originId, destinationId, originPoint: undefined,
+        reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
     });
   }, [commitState]);
 
   const setDestination = useCallback((destinationId: PlaceId) => {
     void commitState((current) => {
-      if (isRideBusy(current) || !isPlaceId(destinationId) || destinationId === current.destinationId) return null;
-      const originId = current.originId === destinationId ? current.destinationId : current.originId;
-      return { ...current, originId, destinationId, reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
+      if (isRideBusy(current) || !isPlaceId(destinationId) || destinationId === 'CUSTOM' || destinationId === current.destinationId) return null;
+      const originId = current.originId;
+      return { ...current, originId, destinationId, destinationPoint: undefined,
+        freeRide: false, reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
     });
   }, [commitState]);
 
@@ -503,14 +555,78 @@ export function RiderProvider({
       ...current,
       originId: current.destinationId,
       destinationId: current.originId,
+      originPoint: current.destinationPoint,
+      destinationPoint: current.originPoint,
       reverseDirection: isDownhill(current.destinationId, current.originId),
       walkAndSave: false,
     }));
   }, [commitState]);
 
-  const requestRide = useCallback((scooterId: string) => {
+  const setCustomPoint = useCallback((mode: 'pickup' | 'destination', point: MapCoordinate) => {
+    const snapped = supportedPoint(point);
+    if (!snapped) return Promise.resolve(false);
+    return commitState((current) => {
+      if (isRideBusy(current)) return null;
+      return { ...current, ...(mode === 'pickup'
+        ? { originId: placeIdAt(snapped), originPoint: snapped }
+        : { destinationId: placeIdAt(snapped), destinationPoint: snapped, freeRide: false }),
+        walkAndSave: false, reverseDirection: false };
+    });
+  }, [commitState]);
+
+  const setFreeRide = useCallback((enabled: boolean) => {
+    void commitState((current) => isRideBusy(current) ? null : { ...current, freeRide: enabled, routeId: 'A', walkAndSave: false });
+  }, [commitState]);
+
+  const setSimulationPaused = useCallback((paused: boolean) => {
+    void commitState((current) => !!current.simulationPaused === paused ? null : { ...current, simulationPaused: paused });
+  }, [commitState]);
+
+  const changeDropOff = useCallback((point: MapCoordinate, expectedTotal: number) => {
+    return commitState((current) => {
+      const preview = previewDropOff(current, point);
+      if (!preview || Math.abs(expectedTotal - preview.quote.fareJod) > 0.00001 || current.walletJod < preview.additionalCharge) return null;
+      const travelled = plannedRoute(current).distanceKm * current.ride.progress;
+      const journey: JourneySnapshot = {
+        ...(current.ride.request!.journey ?? snapshotJourney(current)), destinationId: placeIdAt(preview.point),
+        destinationPoint: preview.point, distanceKm: preview.route.distanceKm, route: preview.route,
+      };
+      return { ...current, destinationId: placeIdAt(preview.point), destinationPoint: preview.point, freeRide: false,
+        walletJod: roundJod(current.walletJod - preview.additionalCharge),
+        ride: { ...current.ride, journey, fareJod: preview.quote.fareJod, paidJod: preview.quote.fareJod,
+          freeRide: false, tripEnergyWh: preview.assessment.tripEnergyWh,
+          availableEnergyWh: preview.assessment.availableEnergyWh, usableEnergyWh: preview.assessment.usableEnergyWh,
+          request: { ...current.ride.request!, journey, pricing: preview.quote, fareJod: preview.quote.fareJod, freeRide: false },
+          progress: preview.route.distanceKm ? Math.min(1, travelled / preview.route.distanceKm) : 1 } };
+    });
+  }, [commitState]);
+
+  const finishFreeRide = useCallback((expectedTotal: number) => {
+    return commitState((current) => {
+      if (current.ride.status !== 'active' || !current.ride.freeRide || !current.ride.request) return null;
+      const quote = freeRideQuote(current);
+      const delta = roundJod(quote.fareJod - (current.ride.paidJod ?? current.ride.fareJod));
+      if (Math.abs(quote.fareJod - expectedTotal) > 0.00001 || current.walletJod < delta) return null;
+      const previous = plannedRoute(current);
+      const geometry = geometryPrefix(previous.geometry, current.ride.progress);
+      const stop = geometry[geometry.length - 1];
+      if (!stop) return null;
+      const route = { ...previous, geometry, distanceKm: quote.distanceKm, elevationGainM: previous.elevationGainM * current.ride.progress };
+      const journey = { ...current.ride.request.journey!, destinationId: placeIdAt(stop), destinationPoint: stop, distanceKm: quote.distanceKm, route };
+      return { ...current, destinationId: placeIdAt(stop), destinationPoint: stop, walletJod: roundJod(current.walletJod - delta),
+        ride: { ...current.ride, progress: 1, fareJod: quote.fareJod, paidJod: quote.fareJod,
+          tripEnergyWh: current.ride.tripEnergyWh * current.ride.progress, journey,
+          request: { ...current.ride.request, journey, pricing: quote, fareJod: quote.fareJod } },
+        simulationPaused: true };
+    });
+  }, [commitState]);
+
+  const requestRide = useCallback((scooterId: string, expectedTotal?: number) => {
     void commitState((current) => {
       if (isRideBusy(current) || current.walletJod < quotedFare(current)) return null;
+      const quote = fareQuote(current);
+      if ((expectedTotal !== undefined && Math.abs(expectedTotal - quote.fareJod) > 0.00001) ||
+          ((quote.pickupFlexFeeJod || quote.dropoffFlexFeeJod) && expectedTotal === undefined)) return null;
       const assessment = eligibleAssessment(current, scooterId);
       if (!assessment) return null;
       const scooter = SCOOTERS.find((item) => item.id === scooterId);
@@ -531,6 +647,7 @@ export function RiderProvider({
         startingChargePercent: scooter.stateOfCharge * 100,
         journey: snapshotJourney(current),
         pricing: fareQuote(current),
+        freeRide: current.freeRide,
       };
       return {
         ...current,
@@ -546,6 +663,9 @@ export function RiderProvider({
           walkAndSave: request.walkAndSave,
           reverseDirection: request.reverseDirection,
           request,
+          freeRide: current.freeRide,
+          elapsedSeconds: 0,
+          paidJod: 0,
           journey: request.journey,
         },
       };
@@ -643,12 +763,14 @@ export function RiderProvider({
         ride: {
           ...current.ride,
           status: 'active',
+          paidJod: request.fareJod,
           segment: 0,
           progress: 0,
           tripEnergyWh: assessment.tripEnergyWh,
           availableEnergyWh: assessment.availableEnergyWh,
           usableEnergyWh: assessment.usableEnergyWh,
         },
+        simulationPaused: false,
       };
     });
   }, [commitState]);
@@ -658,6 +780,8 @@ export function RiderProvider({
     const timer = setInterval(() => {
       void commitState((current) => {
         if (current.ride.status !== 'active') return null;
+        if (current.simulationPaused) return null;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return null;
         const availableAssessment = eligibleAssessment(
           current,
           current.ride.scooterId ?? '',
@@ -689,10 +813,13 @@ export function RiderProvider({
         } else if (!availableAssessment) {
           return null;
         }
-        const progress = Math.min(1, safeRide.ride.progress + 0.005);
+        const routeKm = plannedRoute(safeRide).distanceKm;
+        if (routeKm <= 0 || safeRide.ride.progress >= 1) return null;
+        // Four simulated seconds per real second, at the quoted 18 km/h.
+        const progress = Math.min(1, safeRide.ride.progress + (18 / 3600 * 4) / routeKm);
         return {
           ...safeRide,
-          ride: { ...safeRide.ride, progress, segment: Math.min(3, Math.floor(progress * 3)) },
+          ride: { ...safeRide.ride, progress, elapsedSeconds: progress * routeKm / 18 * 3600, segment: Math.min(3, Math.floor(progress * 3)) },
         };
       });
     }, 1000);
@@ -713,7 +840,7 @@ export function RiderProvider({
       const progress = Math.min(1, current.ride.progress + 1 / 3 + 0.001);
       return {
         ...current,
-        ride: { ...current.ride, progress, segment: Math.min(3, Math.floor(progress * 3)) },
+        ride: { ...current.ride, progress, elapsedSeconds: progress * plannedRoute(current).distanceKm / 18 * 3600, segment: Math.min(3, Math.floor(progress * 3)) },
       };
     });
   }, [commitState]);
@@ -749,6 +876,8 @@ export function RiderProvider({
         snapshot,
         creditAwarded: false,
         createdAt: Date.now(),
+        category: 'steep-hill',
+        syncStatus: 'local-only',
       };
       return {
         ...current,
@@ -758,78 +887,29 @@ export function RiderProvider({
     });
   }, [commitState]);
 
-  const confirmHillReport = useCallback((incidentId = stateRef.current.ride.incidentId) => {
-    void (async () => {
-      const current = stateRef.current;
-      const incident = current.incidents.find((item) => item.id === incidentId);
-      if (!incident || incident.status !== 'pending') return;
-      const duplicateLocation = current.incidents.some((item) =>
-        item.id !== incident.id &&
-        item.kind === 'hidden-hill' &&
-        item.routeId === incident.routeId &&
-        item.status === 'approved' &&
-        Math.abs(item.snapshot.progress - incident.snapshot.progress) < 0.15,
-      );
-      const review = duplicateLocation
-        ? { approved: false, creditJod: 0 }
-        : await mockTerrainFitService.reviewHiddenHill(incident);
-      if (!review.approved || review.creditJod <= 0) {
-        await commitState((latest) => {
-          const pending = latest.incidents.find((item) => item.id === incident.id);
-          if (!pending || pending.status !== 'pending') return null;
-          return {
-            ...latest,
-            incidents: latest.incidents.map((item) =>
-              item.id === incident.id ? { ...item, status: 'rejected' } : item,
-            ),
-          };
-        });
-        return;
-      }
-      await commitState((latest) => {
-        const pending = latest.incidents.find((item) => item.id === incident.id);
-        if (!pending || pending.status !== 'pending' || pending.creditAwarded) return null;
-        if (latest.incidents.some((item) =>
-          item.id !== pending.id &&
-          item.kind === 'hidden-hill' &&
-          item.routeId === pending.routeId &&
-          item.status === 'approved' &&
-          Math.abs(item.snapshot.progress - pending.snapshot.progress) < 0.15,
-        )) {
-          return {
-            ...latest,
-            incidents: latest.incidents.map((item) =>
-              item.id === pending.id ? { ...item, status: 'rejected' } : item,
-            ),
-          };
-        }
-        return {
-          ...latest,
-          walletJod: Number((latest.walletJod + review.creditJod).toFixed(2)),
-          incidents: latest.incidents.map((item) =>
-            item.id === incident.id ? { ...item, status: 'approved', creditAwarded: true } : item,
-          ),
-          ride: latest.ride.incidentId === incident.id
-            ? { ...latest.ride, incidentApproved: true }
-            : latest.ride,
-          trips: latest.trips.map((trip) =>
-            trip.requestId === incident.rideId ? { ...trip, incidentApproved: true } : trip,
-          ),
-        };
-      });
-    })();
-  }, [commitState]);
 
-  useEffect(() => {
-    const pending = state.incidents.filter((incident) =>
-      incident.kind === 'hidden-hill' && incident.status === 'pending',
-    );
-    if (!hydrated || pending.length === 0 || storageError) return;
-    const timer = setTimeout(() => {
-      pending.forEach((incident) => confirmHillReport(incident.id));
-    }, 4000);
-    return () => clearTimeout(timer);
-  }, [state.incidents, hydrated, storageError, confirmHillReport]);
+  // Reports do not auto-approve. Only a future authenticated FleetOS integration
+  // may supply review outcomes; the rider context exposes no review capability.
+
+  const submitTripReport = useCallback((tripId: string, category: NonNullable<TerrainIncident['category']>) => {
+    return commitState((current) => {
+      const trip = current.trips.find((item) => item.id === tripId);
+      if (!trip || !['steep-hill', 'weak-scooter', 'brakes', 'flat-tire', 'other'].includes(category)) return null;
+      const rideId = trip.requestId || trip.id;
+      if (current.incidents.some((item) => item.rideId === rideId && item.category === category)) return null;
+      const point = trip.journey?.destinationPoint ?? campusPlace(trip.destinationId ?? trip.destinationZone);
+      const incident: TerrainIncident = {
+        id: newId('report'), kind: category === 'steep-hill' ? 'hidden-hill' : 'vehicle-maintenance',
+        category, rideId, scooterId: trip.scooterId, routeId: trip.routeId,
+        status: 'pending', syncStatus: 'local-only', creditAwarded: false, createdAt: Date.now(),
+        snapshot: { ...point, progress: 1, batteryPercent: trip.arrivalPercent,
+          tripEnergyWh: 0, riderWeightKg: current.riderWeightKg, weather: current.weather, capturedAt: Date.now() },
+      };
+      return { ...current, incidents: [incident, ...current.incidents],
+        trips: current.trips.map((item) => item.id === tripId ? { ...item, incidentReported: true } : item),
+        brokenScooterIds: category === 'steep-hill' ? current.brokenScooterIds : [...new Set([...current.brokenScooterIds, trip.scooterId])] };
+    });
+  }, [commitState]);
 
   const activateRecovery = useCallback(() => {
     void commitState((current) => {
@@ -905,17 +985,16 @@ export function RiderProvider({
         parkingApproved: false,
         deficitEligible: zoneDeficitEligible,
         requestId: current.ride.request?.id ?? '',
-        destinationZone: current.ride.request?.journey?.destinationId ?? current.destinationId,
+        destinationZone: current.ride.journey?.destinationId ?? current.ride.request?.journey?.destinationId ?? current.destinationId,
         eligibleAtCompletion,
         journey: current.ride.journey ?? current.ride.request?.journey,
         pricing: current.ride.request?.pricing,
         distanceKm: plannedRoute(current, current.ride.routeId, current.ride.walkAndSave, current.ride.reverseDirection).distanceKm,
         originId: current.ride.request?.journey?.originId ?? current.originId,
-        destinationId: current.ride.request?.journey?.destinationId ?? current.destinationId,
+        destinationId: current.ride.journey?.destinationId ?? current.ride.request?.journey?.destinationId ?? current.destinationId,
         unlockFeeJod: current.ride.request?.pricing?.unlockFeeJod,
-        carEstimateJod: current.ride.request?.pricing?.carEstimateJod,
       };
-      const endPlace = campusPlace(trip.destinationId ?? current.destinationId);
+      const endPlace = trip.journey?.destinationPoint ?? campusPlace(trip.destinationId ?? current.destinationId);
       const maintenanceIncident: TerrainIncident | null = feedback === 'broken'
         ? {
             id: newId('maintenance'),
@@ -941,6 +1020,8 @@ export function RiderProvider({
       return {
         ...current,
         mode: 'instant',
+        freeRide: false,
+        simulationPaused: false,
         trips: [trip, ...current.trips],
         incidents: maintenanceIncident ? [maintenanceIncident, ...current.incidents] : current.incidents,
         rewardPoints: current.rewardPoints + uphillPoints,
@@ -952,7 +1033,7 @@ export function RiderProvider({
           ...current.scooterPositions,
           [current.ride.scooterId]: {
             latitude: endPlace.latitude, longitude: endPlace.longitude,
-            placeId: endPlace.id, updatedAt: Date.now(),
+            placeId: trip.destinationId ?? current.destinationId, updatedAt: Date.now(),
           },
         },
         ride: { ...INITIAL_STATE.ride },
@@ -967,6 +1048,7 @@ export function RiderProvider({
     try {
       return await commitState((current) => {
         const existing = current.bookings.some((booking) => booking.status === 'booked');
+        if (current.freeRide) return null;
         const fareJod = quotedFare({ ...current, routeId });
         if (!isFutureSchedule(scheduledAt) || !Number.isFinite(displayedFare) || Math.abs(displayedFare - fareJod) > 0.00001) return null;
         const candidate = SCOOTERS
@@ -1078,7 +1160,11 @@ export function RiderProvider({
           originId: booking.journey.originId,
           destinationId: booking.journey.destinationId,
           distanceScenario: booking.journey.distanceScenario,
+          originPoint: booking.journey.originPoint,
+          destinationPoint: booking.journey.destinationPoint,
         } : {}),
+        freeRide: false,
+        simulationPaused: false,
         routeId: booking.routeId,
         walkAndSave: booking.walkAndSave,
         reverseDirection: booking.reverseDirection,
@@ -1092,6 +1178,7 @@ export function RiderProvider({
           prepaid: true,
           routeId: booking.routeId,
           fareJod: booking.fareJod,
+          paidJod: booking.fareJod,
           tripEnergyWh: assessment.tripEnergyWh,
           availableEnergyWh: assessment.availableEnergyWh,
           usableEnergyWh: assessment.usableEnergyWh,
@@ -1174,34 +1261,6 @@ export function RiderProvider({
     });
   }, [commitState]);
 
-  const runMaintenanceCheck = useCallback((scooterId: string) => {
-    void (async () => {
-      const incident = stateRef.current.incidents.find((item) =>
-        item.kind === 'vehicle-maintenance' &&
-        item.scooterId === scooterId &&
-        item.status === 'service-required',
-      );
-      if (!incident || !(await mockTerrainFitService.completeMaintenanceCheck(incident))) return;
-      await commitState((current) => {
-        const ticket = current.incidents.find((item) => item.id === incident.id);
-        if (!ticket || ticket.status !== 'service-required') return null;
-        return {
-          ...current,
-          incidents: current.incidents.map((item) =>
-            item.id === incident.id ? { ...item, status: 'cleared' } : item,
-          ),
-          brokenScooterIds: current.incidents.some((item) =>
-            item.id !== incident.id &&
-            item.scooterId === scooterId &&
-            item.kind === 'vehicle-maintenance' &&
-            item.status === 'service-required',
-          )
-            ? current.brokenScooterIds
-            : current.brokenScooterIds.filter((item) => item !== scooterId),
-        };
-      });
-    })();
-  }, [commitState]);
 
   const answerQuiz = useCallback((isCorrect: boolean) => {
     void commitState((current) => {
@@ -1250,7 +1309,12 @@ export function RiderProvider({
       startAssignedRide,
       advanceRide,
       reportHill,
-      confirmHillReport,
+      submitTripReport,
+      setCustomPoint,
+      setFreeRide,
+      setSimulationPaused,
+      changeDropOff,
+      finishFreeRide,
       activateRecovery,
       finishRide,
       reserveRoute,
@@ -1262,7 +1326,6 @@ export function RiderProvider({
       claimParkingReward,
       answerQuiz,
       confirmParking,
-      runMaintenanceCheck,
       resetRide,
     }),
     [
@@ -1285,7 +1348,12 @@ export function RiderProvider({
       startAssignedRide,
       advanceRide,
       reportHill,
-      confirmHillReport,
+      submitTripReport,
+      setCustomPoint,
+      setFreeRide,
+      setSimulationPaused,
+      changeDropOff,
+      finishFreeRide,
       activateRecovery,
       finishRide,
       reserveRoute,
@@ -1297,7 +1365,6 @@ export function RiderProvider({
       claimParkingReward,
       answerQuiz,
       confirmParking,
-      runMaintenanceCheck,
       resetRide,
     ],
   );
