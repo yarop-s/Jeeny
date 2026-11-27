@@ -298,7 +298,7 @@ export default function RiderHome() {
             </Text>
             {screen === 'trips' ? <TripsPanel model={model} openPassport={openPassport} notify={notify} reducedMotion={reducedMotion} /> : null}
             {screen === 'pass' ? <PassContent notify={notify} /> : null}
-            {screen === 'rewards' ? <RewardsContent notify={notify} /> : null}
+            {screen === 'rewards' ? <RewardsContent /> : null}
             <Pressable accessibilityRole="button" testID="back-to-ride-bottom" onPress={() => setScreen('main')} style={[styles.backBig, { borderColor: c.purple }]}>
               <BackIcon size={16} color={c.purple} />
               <Text style={[styles.chipText, { color: c.purple }]}>{t('back')}</Text>

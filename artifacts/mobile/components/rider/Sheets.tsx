@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Award, BatteryMedium, Check, Info, MapPin, ShieldCheck, Ticket, X } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
 import { SCOOTERS } from '@/src/engine/physics';
-import type { PlaceId } from '@/src/engine/journey';
 import { hasActivePass, useRider } from '@/src/state/RiderContext';
 import { Button, Num, Pill, dirProps, jod, useCopy } from './kit';
 
@@ -31,7 +30,7 @@ export function RiderSheet({ kind, passportId, onClose, notify, reducedMotion }:
           </View>
           <ScrollView showsVerticalScrollIndicator contentContainerStyle={styles.body}>
             {kind === 'pass' ? <PassContent notify={notify} /> : null}
-            {kind === 'rewards' ? <RewardsContent notify={notify} /> : null}
+            {kind === 'rewards' ? <RewardsContent /> : null}
             {kind === 'passport' ? <PassportContent id={passportId} /> : null}
             {kind === 'info' ? <InfoContent /> : null}
           </ScrollView>
@@ -41,9 +40,9 @@ export function RiderSheet({ kind, passportId, onClose, notify, reducedMotion }:
   );
 }
 
-function Card({ children, tint }: { children: React.ReactNode; tint?: string }) {
+function Card({ children }: { children: React.ReactNode }) {
   const c = useColors();
-  return <View style={[styles.card, { backgroundColor: tint ?? c.card, borderColor: c.border }]}>{children}</View>;
+  return <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>{children}</View>;
 }
 
 function Bullet({ children }: { children: React.ReactNode }) {
@@ -101,16 +100,10 @@ export function PassContent({ notify }: { notify: (m: string) => void }) {
   );
 }
 
-export function RewardsContent({ notify }: { notify: (m: string) => void }) {
+export function RewardsContent() {
   const c = useColors();
-  const { t, ar, align, placeName } = useCopy();
-  const { state, claimDeficitReward, claimParkingReward, answerQuiz } = useRider();
-  const [tab, setTab] = useState<'benefits' | 'trips' | 'quiz'>('benefits');
-  const [page, setPage] = useState(0);
-  const pages = Math.max(1, state.trips.length);
-  const idx = Math.min(page, pages - 1);
-  const trip = state.trips[idx];
-  const tabs = [['benefits', ar ? 'المزايا' : 'Benefits'], ['trips', ar ? 'مكافآت الرحلات' : 'Trip rewards'], ['quiz', ar ? 'اختبار' : 'Quiz']] as const;
+  const { t, ar, align } = useCopy();
+  const { state } = useRider();
   return (
     <>
       <View style={[styles.hero, { backgroundColor: c.purple }]}>
@@ -118,55 +111,12 @@ export function RewardsContent({ notify }: { notify: (m: string) => void }) {
         <Text style={[styles.label, { color: c.onPurpleMuted, textAlign: align }]}>{t('points')}</Text>
         <Num testID="reward-points" style={[styles.heroValue, { color: c.white }]}>{`${state.rewardPoints} pts`}</Num>
       </View>
-      <View style={styles.row} accessibilityRole="tablist">
-        {tabs.map(([k, label]) => (
-          <Button key={k} compact variant={tab === k ? 'purple' : 'outline'} testID={`rewards-tab-${k}`} label={label} onPress={() => setTab(k)} style={styles.flex} />
-        ))}
-      </View>
-      {tab === 'benefits' ? (
-        <Card>
-          <Bullet>{ar ? '+10 لرحلة صعود آمنة مكتملة' : '+10 for a completed eligible hill trip'}</Bullet>
-          <Bullet>{ar ? '+5 للوقوف في منطقة معتمدة' : '+5 for an approved parking zone'}</Bullet>
-          <Bullet>{ar ? '+10 للإنهاء في منطقة يطلبها المشغّل' : '+10 for finishing in an operator-requested zone'}</Bullet>
-          <Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>{ar ? 'لا نقاط للسرعة أو المسافة.' : 'Never awarded for speed or distance.'}</Text>
-        </Card>
-      ) : null}
-      {tab === 'trips' ? (trip ? (() => {
-        const broken = trip.feedback === 'broken';
-        const zoneClaimed = state.claimedDeficitRideIds.includes(trip.id);
-        const parkClaimed = state.claimedParkingRideIds.includes(trip.id);
-        return (
-          <>
-            <Card key={trip.id}>
-              <Text style={[styles.optionTitle, { color: c.slate, textAlign: align }]}>
-                {placeName((trip.destinationId ?? trip.destinationZone) as PlaceId)} · {t('unit')} {trip.scooterId}
-              </Text>
-              {trip.uphillPoints ? <Pill tone="success">{ar ? '+10 صعود' : '+10 hill trip'}</Pill> : null}
-              <View style={styles.rowWrap}>
-                <Button compact variant="outline" testID={`claim-zone-reward-${trip.id}`} disabled={!trip.deficitEligible || zoneClaimed || broken} onPress={() => claimDeficitReward(trip.id)} label={zoneClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : (ar ? 'طلب المشغّل القديم · +10' : 'Legacy operator request · +10')} style={styles.flex} />
-                <Button compact variant="outline" testID={`claim-parking-reward-${trip.id}`} disabled={broken || parkClaimed || !trip.parkingApproved} onPress={() => claimParkingReward(trip.id)} label={parkClaimed ? (ar ? 'تم الاستلام' : 'Claimed') : trip.parking ? (ar ? 'موقف محاكى · +5' : 'Simulated parking · +5') : trip.parkingApproved ? (ar ? 'اعتماد محفوظ سابقاً · +5' : 'Previously recorded approval · +5') : (ar ? 'لا دليل موقف مسجل' : 'No recorded parking evidence')} style={styles.flex} />
-              </View>
-              {broken ? <Text style={[styles.small, { color: c.danger, textAlign: align }]}>{ar ? 'الرحلات المتعطلة غير مؤهلة.' : 'Broken rides are not eligible.'}</Text> : null}
-            </Card>
-            <View style={styles.row}>
-              <Button compact variant="outline" testID="rewards-prev" label={t('prev')} disabled={idx === 0} onPress={() => setPage(idx - 1)} style={styles.flex} />
-              <Num style={{ color: c.slateSoft, fontWeight: '700', alignSelf: 'center' }}>{`${idx + 1} / ${pages}`}</Num>
-              <Button compact variant="outline" testID="rewards-next" label={t('next')} disabled={idx >= pages - 1} onPress={() => setPage(idx + 1)} style={styles.flex} />
-            </View>
-          </>
-        );
-      })() : (
-        <Card><Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>{ar ? 'لا رحلات بعد.' : 'No trips yet. Finish a ride to earn trip rewards.'}</Text></Card>
-      )) : null}
-      {tab === 'quiz' ? (
-        <Card tint={c.purpleSoft}>
-          <Text style={[styles.optionTitle, { color: c.purple, textAlign: align }]}>{ar ? 'المسافة 1.2 كم… هل يختلف الصعود؟' : 'Same 1.2 km, different climb?'}</Text>
-          <View style={styles.rowWrap}>
-            <Button compact variant="outline" testID="quiz-same-climb" label={ar ? 'الصعود نفسه' : 'Same climb'} onPress={() => { answerQuiz(false); notify(ar ? 'الارتفاع يغيّر الطاقة المطلوبة. حاول مجدداً.' : 'Elevation changes the energy needed. Try again.'); }} style={styles.flex} />
-            <Button compact variant="purple" testID="quiz-different-climb" label={ar ? 'صعود مختلف' : 'Different climb'} onPress={() => { answerQuiz(true); notify(state.quizClaimed ? (ar ? 'تم استلام المكافأة سابقاً' : 'Quiz reward already claimed') : (ar ? 'صحيح · +10 نقاط' : 'Correct · +10 points')); }} style={styles.flex} />
-          </View>
-        </Card>
-      ) : null}
+      <Card>
+        <Bullet>{ar ? '+10 لرحلة صعود آمنة مكتملة' : '+10 for a completed eligible hill trip'}</Bullet>
+        <Bullet>{ar ? '+5 للوقوف في منطقة معتمدة' : '+5 for an approved parking zone'}</Bullet>
+        <Bullet>{ar ? '+10 للإنهاء في منطقة يطلبها المشغّل' : '+10 for finishing in an operator-requested zone'}</Bullet>
+        <Text style={[styles.small, { color: c.mutedForeground, textAlign: align }]}>{ar ? 'لا نقاط للسرعة أو المسافة.' : 'Never awarded for speed or distance.'}</Text>
+      </Card>
     </>
   );
 }
