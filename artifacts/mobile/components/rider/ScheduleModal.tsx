@@ -22,11 +22,11 @@ export function ScheduleModal({ visible, onClose, onConfirm, summary, reducedMot
   const c = useColors();
   const insets = useSafeAreaInsets();
   const { t, ar, align } = useCopy();
-  const start = new Date(Date.now() + 60 * 60 * 1000);
+  const start = new Date(Math.ceil((Date.now() + 60 * 60 * 1000) / 300_000) * 300_000);
   const [view, setView] = useState({ y: start.getFullYear(), m: start.getMonth() });
   const [day, setDay] = useState({ y: start.getFullYear(), m: start.getMonth(), d: start.getDate() });
   const [hour, setHour] = useState(start.getHours());
-  const [minute, setMinute] = useState(Math.ceil(start.getMinutes() / 5) * 5 % 60);
+  const [minute, setMinute] = useState(start.getMinutes());
   const [review, setReview] = useState(false);
   const [saving, setSaving] = useState(false);
 
