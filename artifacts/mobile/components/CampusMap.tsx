@@ -1,205 +1,281 @@
-import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
-import Svg, { Circle, G, Path, Rect, Text as SvgText } from 'react-native-svg';
+import React, { useMemo, useRef, useState } from 'react';
+import { Image, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { LayoutChangeEvent } from 'react-native';
+import Svg, { Circle, G, Polyline } from 'react-native-svg';
+import { CAMPUS_STREETS } from '@/src/engine/campusStreets';
+import { Bike, LocateFixed, Minus, Plus, WifiOff, X } from 'lucide-react-native';
 import { useColors } from '@/hooks/useColors';
+import { CAMPUS_PLACES, MAP_CENTER } from '@/src/engine/journey';
+import type { MapCoordinate, PlaceId } from '@/src/engine/journey';
+
+const TILE = 256;
+const MIN_ZOOM = 14;
+const MAX_ZOOM = 18;
+const DEFAULT_ZOOM = 14;
+
+function project(point: MapCoordinate, zoom: number) {
+  const scale = TILE * 2 ** zoom;
+  const sin = Math.sin((point.latitude * Math.PI) / 180);
+  return {
+    x: ((point.longitude + 180) / 360) * scale,
+    y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale,
+  };
+}
+
+export interface MapScooter {
+  id: string;
+  latitude: number;
+  longitude: number;
+  lastUsed: boolean;
+}
 
 interface CampusMapProps {
-  onScooterPress: (scooterId: 'A' | 'B') => void;
-  onEndpointPress: (endpoint: 'start' | 'end') => void;
-  brokenScooterIds: string[];
-  reservedScooterIds: string[];
-  wet: boolean;
-  recovered: boolean;
-  routeId: 'A' | 'B';
-  reverse: boolean;
+  geometry: MapCoordinate[];
+  walkingGeometry: MapCoordinate[];
+  originId: PlaceId;
+  destinationId: PlaceId;
+  scooters: MapScooter[];
+  pickMode: 'pickup' | 'destination' | null;
   arabic: boolean;
+  disabled: boolean;
+  height?: number;
+  labels: { setPickup: string; setDest: string; tilesOffline: string; demoPath: string; stations: string; close: string };
+  onScooterPress: (id: string) => void;
+  onPickStation: (mode: 'pickup' | 'destination', id: PlaceId) => void;
 }
 
 export function CampusMap({
-  onScooterPress,
-  onEndpointPress,
-  brokenScooterIds,
-  reservedScooterIds,
-  wet,
-  recovered,
-  routeId,
-  reverse,
-  arabic,
+  geometry, walkingGeometry, originId, destinationId, scooters, pickMode, arabic, disabled, height = 214, labels, onScooterPress, onPickStation,
 }: CampusMapProps) {
-  const colors = useColors();
-  const [zoom, setZoom] = useState(1);
-  const markerPosition = (x: number, y: number) => ({
-    left: `${((170 + (x - 170) * zoom) / 340) * 100}%` as const,
-    top: `${((102 + (y - 102) * zoom) / 204) * 100}%` as const,
-  });
+  const c = useColors();
+  const [size, setSize] = useState({ w: 0, h: height });
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
+  const [center, setCenter] = useState(() => project(MAP_CENTER, DEFAULT_ZOOM));
+  const [drag, setDrag] = useState({ dx: 0, dy: 0 });
+  const [failed, setFailed] = useState<Record<string, true>>({});
+  const [callout, setCallout] = useState<PlaceId | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const pan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 5 || Math.abs(g.dy) > 5,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_e, g) => setDrag({ dx: g.dx, dy: g.dy }),
+      onPanResponderRelease: (_e, g) => {
+        setCenter((prev) => ({ x: prev.x - g.dx, y: prev.y - g.dy }));
+        setDrag({ dx: 0, dy: 0 });
+      },
+      onPanResponderTerminate: () => setDrag({ dx: 0, dy: 0 }),
+    }),
+  ).current;
+
+  const cx = center.x - drag.dx;
+  const cy = center.y - drag.dy;
+  const toScreen = (p: MapCoordinate) => {
+    const w = project(p, zoom);
+    return { x: w.x - cx + size.w / 2, y: w.y - cy + size.h / 2 };
+  };
+
+  const tiles = useMemo(() => {
+    if (!size.w) return [];
+    const list: { key: string; x: number; y: number; left: number; top: number }[] = [];
+    const max = 2 ** zoom;
+    const x0 = Math.floor((cx - size.w / 2) / TILE);
+    const x1 = Math.floor((cx + size.w / 2) / TILE);
+    const y0 = Math.floor((cy - size.h / 2) / TILE);
+    const y1 = Math.floor((cy + size.h / 2) / TILE);
+    for (let x = x0; x <= x1; x += 1) {
+      for (let y = y0; y <= y1; y += 1) {
+        if (x < 0 || y < 0 || x >= max || y >= max) continue;
+        list.push({ key: `${zoom}/${x}/${y}`, x, y, left: x * TILE - cx + size.w / 2, top: y * TILE - cy + size.h / 2 });
+      }
+    }
+    return list;
+  }, [cx, cy, size.w, size.h, zoom]);
+
+  // Bundled street network from the original asu-map.json, projected once per zoom level.
+  const streets = useMemo(() => CAMPUS_STREETS.map((road) => ({
+    cls: road[0],
+    pts: road[3].map(([lat, lon]) => { const w = project({ latitude: lat, longitude: lon }, zoom); return `${w.x.toFixed(1)},${w.y.toFixed(1)}`; }).join(' '),
+  })), [zoom]);
+
+  const changeZoom = (delta: number) => {
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomRef.current + delta));
+    if (next === zoomRef.current) return;
+    const factor = 2 ** (next - zoomRef.current);
+    setCenter((prev) => ({ x: prev.x * factor, y: prev.y * factor }));
+    setZoom(next);
+  };
+  const recenter = () => {
+    setZoom(DEFAULT_ZOOM);
+    setCenter(project(MAP_CENTER, DEFAULT_ZOOM));
+  };
+
+  const route = geometry.map(toScreen);
+  const points = route.map((p) => `${p.x},${p.y}`).join(' ');
+  const anyFailed = Object.keys(failed).length > 0;
+  const onLayout = (e: LayoutChangeEvent) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height });
+
+  const stationTap = (id: PlaceId) => {
+    if (disabled) return;
+    if (pickMode) onPickStation(pickMode, id);
+    else setCallout((cur) => (cur === id ? null : id));
+  };
+
+  const calloutPlace = callout ? CAMPUS_PLACES.find((p) => p.id === callout) : null;
+  const calloutPos = calloutPlace ? toScreen(calloutPlace) : null;
 
   return (
-    <View {...(Platform.OS === 'web' ? { dir: 'ltr' } : {})} style={styles.container}>
-      <Svg
-        width="100%"
-        height={164}
-        viewBox="0 0 340 204"
-        preserveAspectRatio="none"
-        accessibilityLabel="Offline campus route map from ASU Gate to Shafa Badran"
-      >
-        <Rect x="0" y="0" width="340" height="204" rx="18" fill={colors.map} />
-        <G transform={`translate(${170 - 170 * zoom} ${102 - 102 * zoom}) scale(${zoom})`}>
-          <Path d="M-10 41 C47 45 55 92 93 97 S145 84 176 113 S231 126 359 140" stroke={colors.mapRoad} strokeWidth="26" fill="none" strokeLinecap="round" />
-          <Path d="M8 157 C54 137 73 137 107 146 S159 173 203 160 S259 89 345 73" stroke={colors.mapRoad} strokeWidth="16" fill="none" strokeLinecap="round" />
-          <Path d="M21 20 C84 57 102 33 156 51 S238 35 336 21" stroke={colors.mapRoad} strokeWidth="12" fill="none" strokeLinecap="round" />
-          <Path d={routeId === 'A' ? "M40 44 C59 47 64 89 97 95 S143 83 176 112 S236 124 318 139" : "M40 44 C48 94 62 135 107 146 S159 173 203 160 S259 153 318 139"} stroke={wet && routeId === 'A' && !recovered ? colors.warning : colors.lime} strokeWidth="6" fill="none" strokeLinecap="round" />
-          {recovered ? <Path d="M98 95 C105 132 137 161 184 159 S238 144 282 135" stroke={colors.cyan} strokeWidth="5" fill="none" strokeLinecap="round" strokeDasharray="7 6" /> : null}
-          <Path d="M44 13 L57 39 M122 13 L112 47 M264 157 L250 186 M280 47 L307 69" stroke={colors.mapLine} strokeWidth="1.4" />
-          <Path d="M18 70 L44 70 M89 132 L89 164 M216 29 L216 54 M316 89 L332 109" stroke={colors.mapLine} strokeWidth="1.4" />
-          <SvgText x="31" y="28" fill={colors.mapLabel} fontSize="8" fontWeight="700">ASU</SvgText>
-          <SvgText x="246" y="178" fill={colors.mapLabel} fontSize="8" fontWeight="700">SHAFA BADRAN</SvgText>
-          <SvgText x="142" y="26" fill={colors.mapLabelSoft} fontSize="7">CAMPUS NORTH</SvgText>
-          <SvgText x="17" y="123" fill={colors.mapLabelSoft} fontSize="7">UNIVERSITY ST.</SvgText>
-          <SvgText x="195" y="188" fill={colors.mapLabelSoft} fontSize="7">ELEVATION +32 m</SvgText>
-
-          <G>
-            <Circle cx="40" cy="44" r="12" fill={colors.white} stroke={colors.magenta} strokeWidth="3" />
-            <Circle cx="40" cy="44" r="3.5" fill={colors.magenta} />
-            <SvgText x="20" y="66" fill={colors.mapLabel} fontSize="9" fontWeight="700">{reverse ? (arabic ? 'الوصول' : 'END') : (arabic ? 'البداية' : 'START')}</SvgText>
+    <View
+      {...(Platform.OS === 'web' ? ({ dir: 'ltr' } as object) : {})}
+      style={[styles.container, { height, backgroundColor: c.mapBase, borderColor: pickMode ? c.purple : c.border }, Platform.OS !== 'web' && { direction: 'ltr' }]}
+      onLayout={onLayout}
+      accessibilityLabel={arabic ? 'خريطة الحرم الجامعي، اسحب للتنقل' : 'Campus map, drag to pan'}
+      {...pan.panHandlers}
+    >
+      {size.w ? (
+        <Svg pointerEvents="none" width={size.w} height={size.h} style={StyleSheet.absoluteFill}>
+          <G transform={`translate(${size.w / 2 - cx} ${size.h / 2 - cy})`}>
+            {streets.map((road, i) => (
+              <Polyline key={i} points={road.pts} fill="none" stroke={c.white} strokeWidth={road.cls <= 2 ? 5 : 3} strokeLinecap="round" strokeLinejoin="round" />
+            ))}
           </G>
-          <G>
-            <Circle cx="318" cy="139" r="12" fill={colors.magenta} stroke={colors.white} strokeWidth="3" />
-            <Path d="M318 132 L318 145 M312 138.5 L324 138.5" stroke={colors.white} strokeWidth="2" />
-            <SvgText x="282" y="161" fill={colors.mapLabel} fontSize="9" fontWeight="700">{reverse ? (arabic ? 'البداية' : 'START') : (arabic ? 'الوصول' : 'END')}</SvgText>
-          </G>
-
-          {brokenScooterIds.includes('A') || reservedScooterIds.includes('A') ? null : (
-            <G>
-              <Circle cx="147" cy="90" r="15" fill={colors.white} stroke={colors.warning} strokeWidth="2" />
-              <SvgText x="143.5" y="94" fill={colors.deepPurple} fontSize="10" fontWeight="700">A</SvgText>
-              <Circle cx="159" cy="77" r="4" fill={colors.warning} />
-            </G>
-          )}
-          {brokenScooterIds.includes('B') || reservedScooterIds.includes('B') ? null : (
-            <G>
-              <Circle cx="191" cy="120" r="15" fill={colors.lime} stroke={colors.deepPurple} strokeWidth="2" />
-              <SvgText x="187.5" y="124" fill={colors.deepPurple} fontSize="10" fontWeight="700">B</SvgText>
-            </G>
-          )}
-          <G>
-            <Circle cx="102" cy="80" r="9" fill={colors.excluded} />
-            <SvgText x="99.3" y="83.2" fill={colors.white} fontSize="8" fontWeight="700">!</SvgText>
-          </G>
-          <G>
-            <Circle cx="241" cy="133" r="9" fill={colors.warning} />
-            <SvgText x="238" y="136.2" fill={colors.deepPurple} fontSize="8" fontWeight="700">!</SvgText>
-          </G>
-        </G>
-      </Svg>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={arabic ? 'تعيين بوابة ASU كنقطة الانطلاق' : 'Set ASU Gate as pickup'}
-        testID="map-pickup-marker"
-        style={[styles.mapTouchTarget, markerPosition(40, 44)]}
-        onPress={() => onEndpointPress('start')}
-      />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={arabic ? 'تعيين شفا بدران كنقطة الانطلاق' : 'Set Shafa Badran as pickup'}
-        testID="map-destination-marker"
-        style={[styles.mapTouchTarget, markerPosition(318, 139)]}
-        onPress={() => onEndpointPress('end')}
-      />
-      {!brokenScooterIds.includes('A') && !reservedScooterIds.includes('A') ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open scooter A passport"
-          testID="map-scooter-a"
-          style={[styles.mapTouchTarget, markerPosition(147, 90)]}
-          onPress={() => onScooterPress('A')}
-        />
+        </Svg>
       ) : null}
-      {!brokenScooterIds.includes('B') && !reservedScooterIds.includes('B') ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open scooter B passport"
-          testID="map-scooter-b"
-          style={[styles.mapTouchTarget, markerPosition(191, 120)]}
-          onPress={() => onScooterPress('B')}
-        />
+      {tiles.map((tile) =>
+        failed[tile.key] ? null : (
+          <Image
+            key={tile.key}
+            source={{ uri: `https://tile.openstreetmap.org/${tile.key}.png` }}
+            onError={() => setFailed((prev) => ({ ...prev, [tile.key]: true }))}
+            style={[styles.tile, { left: tile.left, top: tile.top }]}
+            accessibilityIgnoresInvertColors
+          />
+        ),
+      )}
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(243,244,247,0.18)' }]} />
+      {size.w ? (
+        <Svg pointerEvents="none" width={size.w} height={size.h} style={StyleSheet.absoluteFill}>
+          <Polyline points={walkingGeometry.map(toScreen).map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={c.slateSoft} strokeWidth={4} strokeDasharray="5 5" />
+          <Polyline points={points} fill="none" stroke={c.white} strokeWidth={9} strokeLinecap="round" strokeLinejoin="round" />
+          <Polyline points={points} fill="none" stroke={c.purple} strokeWidth={5} strokeLinecap="round" strokeLinejoin="round" />
+          {route.length ? <Circle cx={route[0].x} cy={route[0].y} r={5} fill={c.success} stroke={c.white} strokeWidth={2} /> : null}
+          {route.length ? <Circle cx={route[route.length - 1].x} cy={route[route.length - 1].y} r={5} fill={c.magenta} stroke={c.white} strokeWidth={2} /> : null}
+        </Svg>
       ) : null}
-      <View style={styles.zoomControls}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Zoom in map" testID="map-zoom-in" style={[styles.zoomButton, { backgroundColor: colors.white }]} onPress={() => setZoom((value) => Math.min(1.4, Number((value + 0.1).toFixed(1))))}>
-          <View style={[styles.zoomSymbol, { borderColor: colors.borderPurple }]}><View style={[styles.plusHorizontal, { backgroundColor: colors.deepPurple }]} /><View style={[styles.plusVertical, { backgroundColor: colors.deepPurple }]} /></View>
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Zoom out map" testID="map-zoom-out" style={[styles.zoomButton, { backgroundColor: colors.white }]} onPress={() => setZoom((value) => Math.max(0.8, Number((value - 0.1).toFixed(1))))}>
-          <View style={[styles.zoomSymbol, { borderColor: colors.borderPurple }]}><View style={[styles.plusHorizontal, { backgroundColor: colors.deepPurple }]} /></View>
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Recenter map" testID="map-recenter" style={[styles.recenterButton, { backgroundColor: colors.deepPurple }]} onPress={() => setZoom(1)}>
-          <View style={[styles.recenterDot, { borderColor: colors.white }]} />
-        </Pressable>
+
+      {size.w ? CAMPUS_PLACES.map((place, index) => {
+        const p = toScreen(place);
+        const role = place.id === originId ? 'origin' : place.id === destinationId ? 'dest' : null;
+        const ring = role === 'origin' ? c.success : role === 'dest' ? c.magenta : c.purple;
+        return (
+          <Pressable
+            key={place.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${arabic ? 'محطة تجريبية' : 'Demo station'} ${index + 1}: ${arabic ? place.nameAr : place.name}`}
+            testID={`map-station-${place.id.toLowerCase()}`}
+            onPress={() => stationTap(place.id)}
+            hitSlop={8}
+            style={[styles.station, { left: p.x - 15, top: p.y - 15, borderColor: ring, backgroundColor: role ? ring : c.white }]}
+          >
+            <Text style={[styles.stationNum, { color: role ? c.white : c.purple }]}>{index + 1}</Text>
+          </Pressable>
+        );
+      }) : null}
+
+      {size.w ? scooters.map((s) => {
+        const p = toScreen(s);
+        return (
+          <Pressable
+            key={s.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${arabic ? 'سكوتر' : 'Scooter'} ${s.id}${s.lastUsed ? (arabic ? '، آخر موقف' : ', last drop-off') : ''}`}
+            testID={`map-scooter-${s.id.toLowerCase()}`}
+            onPress={() => onScooterPress(s.id)}
+            hitSlop={8}
+            style={[styles.scooter, { left: p.x - 16, top: p.y - 34, backgroundColor: c.magenta }]}
+          >
+            <Bike size={14} color={c.white} />
+            <Text style={styles.scooterId}>{s.id}</Text>
+            {s.lastUsed ? <View style={[styles.lastDot, { backgroundColor: c.purple, borderColor: c.white }]} /> : null}
+          </Pressable>
+        );
+      }) : null}
+
+      {calloutPlace && calloutPos ? (
+        <View style={[styles.callout, { left: Math.min(Math.max(8, calloutPos.x - 95), size.w - 198), top: Math.max(6, calloutPos.y - 104), backgroundColor: c.card, borderColor: c.border }]}>
+          <View style={styles.calloutHead}>
+            <Text numberOfLines={1} style={[styles.calloutTitle, { color: c.slate }]}>{arabic ? calloutPlace.nameAr : calloutPlace.name}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={labels.close} hitSlop={10} onPress={() => setCallout(null)}>
+              <X size={14} color={c.mutedForeground} />
+            </Pressable>
+          </View>
+          <View style={styles.calloutRow}>
+            <Pressable accessibilityRole="button" testID="callout-set-pickup" style={[styles.calloutBtn, { backgroundColor: c.purpleSoft }]} onPress={() => { setCallout(null); onPickStation('pickup', calloutPlace.id); }}>
+              <Text style={[styles.calloutBtnText, { color: c.purple }]}>{labels.setPickup}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" testID="callout-set-destination" style={[styles.calloutBtn, { backgroundColor: c.magenta }]} onPress={() => { setCallout(null); onPickStation('destination', calloutPlace.id); }}>
+              <Text style={[styles.calloutBtnText, { color: c.white }]}>{labels.setDest}</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.controls}>
+        <MapButton label="Zoom in" testID="map-zoom-in" onPress={() => changeZoom(1)}><Plus size={17} color={c.slate} /></MapButton>
+        <MapButton label="Zoom out" testID="map-zoom-out" onPress={() => changeZoom(-1)}><Minus size={17} color={c.slate} /></MapButton>
+        <MapButton label="Recenter map" testID="map-recenter" onPress={recenter}><LocateFixed size={16} color={c.purple} /></MapButton>
       </View>
+
+      {anyFailed ? (
+        <View style={[styles.offline, { backgroundColor: c.card }]}>
+          <WifiOff size={12} color={c.warning} />
+          <Text style={[styles.offlineText, { color: c.slateSoft }]} numberOfLines={1}>{labels.tilesOffline}</Text>
+        </View>
+      ) : (
+        <View style={[styles.legend, { backgroundColor: 'rgba(255,255,255,0.9)' }]}>
+          <View style={[styles.legendStation, { borderColor: c.purple }]} />
+          <Text style={[styles.legendText, { color: c.slateSoft }]}>{labels.stations}</Text>
+          <View style={[styles.legendScooter, { backgroundColor: c.magenta }]} />
+          <Text style={[styles.legendText, { color: c.slateSoft }]}>{arabic ? 'سكوتر' : 'Scooter'}</Text>
+        </View>
+      )}
+      <Text style={[styles.attribution, { color: c.slateSoft }]}>© OpenStreetMap contributors · {labels.demoPath}</Text>
     </View>
   );
 }
 
+function MapButton({ children, onPress, label, testID }: { children: React.ReactNode; onPress: () => void; label: string; testID: string }) {
+  const c = useColors();
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} testID={testID} onPress={onPress} style={({ pressed }) => [styles.mapBtn, { backgroundColor: c.card, opacity: pressed ? 0.75 : 1 }]}>
+      {children}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: {
-    ...(Platform.OS === 'web' ? {} : { direction: 'ltr' as const }),
-    borderRadius: 18,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  zoomControls: {
-    position: 'absolute',
-    flexDirection: 'row',
-    right: 10,
-    top: 10,
-    gap: 7,
-  },
-  mapTouchTarget: {
-    position: 'absolute',
-    width: 42,
-    height: 42,
-    marginLeft: -21,
-    marginTop: -21,
-    borderRadius: 21,
-    backgroundColor: 'transparent',
-  },
-  zoomButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 2,
-  },
-  zoomSymbol: {
-    width: 16,
-    height: 16,
-    borderRadius: 5,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  plusHorizontal: {
-    position: 'absolute',
-    width: 8,
-    height: 1.5,
-  },
-  plusVertical: {
-    position: 'absolute',
-    height: 8,
-    width: 1.5,
-  },
-  recenterButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recenterDot: {
-    width: 15,
-    height: 15,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  container: { borderRadius: 22, overflow: 'hidden', borderWidth: 1.5, position: 'relative' },
+  tile: { position: 'absolute', width: TILE, height: TILE },
+  station: { position: 'absolute', width: 30, height: 30, borderRadius: 15, borderWidth: 2.5, alignItems: 'center', justifyContent: 'center' },
+  stationNum: { fontSize: 13, fontWeight: '800' },
+  scooter: { position: 'absolute', width: 32, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 1, shadowColor: '#3B0A2A', shadowOpacity: 0.22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
+  scooterId: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  lastDot: { position: 'absolute', top: -4, right: -4, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
+  controls: { position: 'absolute', right: 8, top: 8, gap: 6 },
+  mapBtn: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center', shadowColor: '#0F172A', shadowOpacity: 0.12, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
+  callout: { position: 'absolute', width: 190, borderRadius: 14, borderWidth: 1, padding: 8, gap: 6, shadowColor: '#0F172A', shadowOpacity: 0.16, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 5 },
+  calloutHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  calloutTitle: { fontSize: 13, fontWeight: '700', flex: 1 },
+  calloutRow: { flexDirection: 'row', gap: 6 },
+  calloutBtn: { flex: 1, minHeight: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  calloutBtnText: { fontSize: 11, fontWeight: '700', textAlign: 'center' },
+  offline: { position: 'absolute', left: 8, top: 8, right: 52, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 10 },
+  offlineText: { fontSize: 11, fontWeight: '600', flex: 1 },
+  legend: { position: 'absolute', left: 8, top: 8, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10 },
+  legendStation: { width: 10, height: 10, borderRadius: 5, borderWidth: 2, backgroundColor: '#FFFFFF' },
+  legendScooter: { width: 10, height: 10, borderRadius: 3, marginLeft: 4 },
+  legendText: { fontSize: 10, fontWeight: '600' },
+  attribution: { position: 'absolute', left: 6, bottom: 4, fontSize: 9, backgroundColor: 'rgba(255,255,255,0.82)', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, overflow: 'hidden' },
 });

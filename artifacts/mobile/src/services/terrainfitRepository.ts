@@ -3,6 +3,8 @@ import { assessScooter, ROUTES, SCOOTERS, walkAdjustedRoute } from '@/src/engine
 import type { RiderState } from '@/src/state/RiderContext';
 import type { CompletedTrip } from '@/src/state/RiderContext';
 import type { RouteId, TerrainWeather } from '@/src/engine/physics';
+import { snapshotRoute, type JourneySnapshot } from '@/src/engine/journey';
+import type { FareQuote } from '@/src/engine/pricing';
 
 const STATE_KEY = 'jeeny-terrainfit-state-v1';
 const APPROVED_PARKING_ZONES = new Set(['ASU', 'SHAFA']);
@@ -22,6 +24,8 @@ export interface RideRequestSnapshot {
   availableEnergyWh: number;
   usableEnergyWh: number;
   startingChargePercent: number;
+  journey?: JourneySnapshot;
+  pricing?: FareQuote;
 }
 
 export interface IncidentSnapshot {
@@ -102,11 +106,13 @@ export const mockTerrainFitService = {
     if (!scooter || !available) {
       return { assigned: false, reason: 'unit-unavailable', pickupEtaMinutes: 0 };
     }
-    const route = ROUTES[request.routeId];
+    const route = request.journey
+      ? snapshotRoute(request.journey, request.routeId)
+      : ROUTES[request.routeId];
     const reversedRoute = request.reverseDirection
       ? { ...route, elevationGainM: 0 }
       : route;
-    const adjustedRoute = request.walkAndSave
+    const adjustedRoute = request.walkAndSave && !request.journey
       ? walkAdjustedRoute(reversedRoute, request.weather === 'wet' ? 5 : 6)
       : reversedRoute;
     const assessment = assessScooter(

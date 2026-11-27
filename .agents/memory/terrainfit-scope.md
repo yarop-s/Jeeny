@@ -3,11 +3,11 @@ name: TerrainFit calibration intent
 description: Why the specified energy model must remain stable as the simulation evolves.
 ---
 
-The supplied slide-reference energy equations and example results are intentional acceptance constraints, rather than provisional estimates to replace with a more elaborate vehicle model.
+The supplied slide-reference energy equations and isolated benchmark results are intentional acceptance constraints. The benchmark is not a requirement to force every geographic route to 1.2 km.
 
-**Why:** The user provided explicit numerical reference cases for a slide-calibrated campus simulation. A physically plausible alternative can still be wrong for this product's demonstration.
+**Why:** The original request supplied numerical physics cases. The later automatic-routing request explicitly superseded manual distance scenarios: new rider journeys must use their measured street geometry, even when it differs from the calibrated example.
 
-**How to apply:** Preserve the original energy equations when extending gates or modeled detours. Label additional assumptions explicitly, rather than presenting the simulation as certified vehicle behavior.
+**How to apply:** Preserve the equations and isolated reference cases, not artificial runtime distances. Label modeled terrain and legacy prepaid benchmarks explicitly. Never rewrite a historic charge to match a newly calculated route.
 
 The mobile product is the consumer rider experience inside the reference phone only. The user explicitly excluded the reference site's AI X-Ray, judge sandbox, and FleetOS dashboard from mobile screens.
 

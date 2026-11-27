@@ -1,1 +1,2 @@
 - [TerrainFit scope and calibration](terrainfit-scope.md) — Preserve the slide-reference energy model; mobile is rider-only, without the reference site's judge or operator dashboards.
+- [Persistence verification](persistence-verification.md) — Completed loading does not imply a successful load; wallet tests must also rule out storage errors.

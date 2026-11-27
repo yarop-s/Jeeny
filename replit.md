@@ -24,22 +24,26 @@ A bilingual rider-only campus scooter simulation with offline route matching, fi
 
 ## Where things live
 
-- `artifacts/mobile/app/index.tsx` — rider screens and native modal sheets
+- `artifacts/mobile/app/index.tsx` and `components/rider/` — light-mode rider screens and native modal sheets
 - `artifacts/mobile/src/engine/physics.ts` — cached route profiles and all five safety gates
 - `artifacts/mobile/src/state/RiderContext.tsx` — AsyncStorage-backed rider state, fare calculation, bookings, rewards, and ride lifecycle
-- `artifacts/mobile/components/CampusMap.tsx` — offline interactive SVG map
+- `artifacts/mobile/components/CampusMap.tsx` — interactive geographic map with OpenStreetMap raster tiles and bundled reference streets as an offline fallback
 - `artifacts/mobile/constants/colors.ts` — Jeeny palette
 
 ## Architecture decisions
 
 - The mobile experience is deliberately frontend-only: it does not need a server, live maps, login, or payment provider.
 - All wallet and vehicle behavior is a local simulation, not a real charge, reservation, or vehicle certification.
+- New ride fares use one shared distance-based quote. Existing trip fares and prepaid bookings retain their recorded price; unknown historical unlock fees and distances remain unknown.
+- Rider distance is read-only and measured from the cached street polyline. Unconnected routes are unavailable, never replaced by straight lines. Five station locations are demo data, snapped to the cached network, not official Jeeny inventory.
+- Store the complete measured route with each new quote and trip. Pre-confirmation recovery requotes the actual detour before Start; post-charge safety detours retain the confirmed fare and say so explicitly.
 - The route profile models Route A's climb as 400 m at 8%, and Route B's as 600 m at 5%; the rest is flat. Walk & Save bypasses the entire modeled steep segment.
 - Peak power uses a controlled 10 km/h climbing speed and the same rolling resistance model as trip energy; this is a modeled assumption, not a certified motor curve.
 
 ## Product
 
 - English-first UI with a saved Arabic toggle and mirrored rider controls.
+- Light mode only, with white/light-gray surfaces, magenta actions, and purple ride cards.
 - Instant scooter matching, Route A/B comparison, lecture reservations, and My Trips.
 - Simulated active ride progress, incident credit, modeled detour, and broken-unit maintenance.
 - Campus Pass savings, reward claims, terrain quiz, and scooter passports.

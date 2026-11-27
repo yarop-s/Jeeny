@@ -1,53 +1,46 @@
 /**
- * Semantic design tokens for the mobile app.
- *
- * These tokens mirror the naming conventions used in web artifacts (index.css)
- * so that multi-artifact projects share a cohesive visual identity.
- *
- * Replace the placeholder values below with values that match the project's
- * brand. If a sibling web artifact exists, read its index.css and convert the
- * HSL values to hex so both artifacts use the same palette.
- *
- * To add dark mode, add a `dark` key with the same token names.
- * The useColors() hook will automatically pick it up.
+ * Jeeny TerrainFit rider palette, light mode only.
+ * Light-gray canvas, slate type, Jeeny magenta actions, deep purple selection.
  */
-
 const colors = {
   light: {
-    text: '#FFFFFF',
-    tint: '#C6F932',
-    background: '#1E0A3C',
-    foreground: '#FFFFFF',
+    text: '#1E293B',
+    tint: '#E6007E',
+    background: '#F3F4F7',
+    foreground: '#1E293B',
     card: '#FFFFFF',
-    cardForeground: '#1E0A3C',
+    cardForeground: '#1E293B',
     primary: '#E6007E',
     primaryForeground: '#FFFFFF',
-    secondary: '#2E1059',
-    secondaryForeground: '#FFFFFF',
-    muted: '#2E1059',
-    mutedForeground: '#D7C4F2',
-    accent: '#C6F932',
-    accentForeground: '#1E0A3C',
-    destructive: '#EF4444',
+    secondary: '#EEF0F4',
+    secondaryForeground: '#1E293B',
+    muted: '#EEF0F4',
+    mutedForeground: '#64748B',
+    accent: '#5B218D',
+    accentForeground: '#FFFFFF',
+    destructive: '#DC2626',
     destructiveForeground: '#FFFFFF',
-    border: '#4C1D95',
-    input: '#4C1D95',
-    deepPurple: '#1E0A3C',
-    surfacePurple: '#2E1059',
-    borderPurple: '#4C1D95',
+    border: '#E3E6EC',
+    input: '#E3E6EC',
+    slate: '#1E293B',
+    slateSoft: '#475569',
     magenta: '#E6007E',
-    lime: '#C6F932',
-    lavender: '#F3E8FF',
-    eligible: '#10B981',
-    warning: '#F59E0B',
-    excluded: '#EF4444',
+    magentaSoft: '#FDE7F2',
+    purple: '#5B218D',
+    purpleSoft: '#F2EBF8',
+    purpleLine: '#7A45AA',
+    onPurple: '#FFFFFF',
+    onPurpleMuted: '#DCCDEA',
+    success: '#15803D',
+    successSoft: '#E7F6EC',
+    warning: '#B45309',
+    warningSoft: '#FDF3E2',
+    danger: '#DC2626',
+    dangerSoft: '#FDECEC',
     white: '#FFFFFF',
-    cyan: '#49D6D3',
-    map: '#32165A',
-    mapRoad: '#492A6E',
-    mapLine: '#654982',
-    mapLabel: '#F3E8FF',
-    mapLabelSoft: '#BCA6D5',
+    mapBase: '#EAEDE6',
+    mapGrid: '#DADFD3',
+    scrim: 'rgba(15, 23, 42, 0.42)',
   },
   radius: 18,
 };

@@ -12,6 +12,12 @@ import {
 } from '@/src/engine/physics';
 import type { RouteId, TerrainWeather } from '@/src/engine/physics';
 import {
+  campusPlace, isDownhill, isPlaceId, journeyRoute, walkingJourney, snapshotRoute,
+  type DistanceScenario, type JourneySnapshot, type PlaceId, type ScooterPosition, type ResolvedJourney,
+} from '@/src/engine/journey';
+import { calculateFare, carEstimate, roundJod, type FareQuote } from '@/src/engine/pricing';
+import { isFutureSchedule, localTimeZone } from '@/src/engine/scheduling';
+import {
   localTerrainFitRepository,
   mockTerrainFitService,
   persistTransition,
@@ -45,6 +51,12 @@ export interface Booking {
   walkAndSave: boolean;
   reverseDirection: boolean;
   reservedScooterId: string;
+  journey?: JourneySnapshot;
+  pricing?: FareQuote;
+  scheduledAt?: number;
+  timeZone?: string;
+  utcOffsetMinutes?: number;
+  distanceKm?: number;
 }
 
 export interface CompletedTrip {
@@ -62,8 +74,15 @@ export interface CompletedTrip {
   parkingApproved: boolean;
   deficitEligible: boolean;
   requestId: string;
-  destinationZone: 'ASU' | 'SHAFA';
+  destinationZone: PlaceId;
   eligibleAtCompletion: boolean;
+  journey?: JourneySnapshot;
+  pricing?: FareQuote;
+  distanceKm?: number;
+  originId?: PlaceId;
+  destinationId?: PlaceId;
+  unlockFeeJod?: number;
+  carEstimateJod?: number;
 }
 
 interface RideProgress {
@@ -87,9 +106,12 @@ interface RideProgress {
   request: RideRequestSnapshot | null;
   incidentId: string | null;
   pickupEtaMinutes: number;
+  journey?: JourneySnapshot;
 }
 
 export interface RiderState {
+  /** Internal, non-persisted planning override for an existing prepaid snapshot. */
+  planningJourney?: JourneySnapshot;
   language: Language;
   riderWeightKg: number;
   weather: TerrainWeather;
@@ -109,6 +131,10 @@ export interface RiderState {
   quizClaimed: boolean;
   walkAndSave: boolean;
   reverseDirection: boolean;
+  originId: PlaceId;
+  destinationId: PlaceId;
+  distanceScenario: DistanceScenario;
+  scooterPositions: Record<string, ScooterPosition>;
   ride: RideProgress;
 }
 
@@ -132,6 +158,10 @@ const INITIAL_STATE: RiderState = {
   quizClaimed: false,
   walkAndSave: false,
   reverseDirection: false,
+  originId: 'ASU',
+  destinationId: 'SHAFA',
+  distanceScenario: 'route',
+  scooterPositions: {},
   ride: {
     status: 'idle',
     scooterId: null,
@@ -169,6 +199,9 @@ interface RiderContextValue {
   setRushHour: (rushHour: boolean) => void;
   setWalkAndSave: (enabled: boolean) => void;
   setReverseDirection: (reverse: boolean) => void;
+  setPickup: (placeId: PlaceId) => void;
+  setDestination: (placeId: PlaceId) => void;
+  swapDirection: () => void;
   requestRide: (scooterId: string) => void;
   startAssignedRide: () => void;
   advanceRide: () => void;
@@ -176,9 +209,10 @@ interface RiderContextValue {
   confirmHillReport: () => void;
   activateRecovery: () => void;
   finishRide: (feedback: RideFeedback) => void;
-  reserveRoute: (routeId: RouteId, fareJod: number) => Promise<boolean>;
+  reserveRoute: (routeId: RouteId, fareJod: number, scheduledAt?: number) => Promise<boolean>;
   cancelBooking: (bookingId: string) => Promise<boolean>;
-  startBooking: (bookingId: string, scooterId: string) => void;
+  startBooking: (bookingId: string, scooterId: string) => Promise<boolean>;
+  reassignBooking: (bookingId: string, scooterId: string) => Promise<boolean>;
   buyPass: (passType: Exclude<PassType, null>) => Promise<boolean>;
   claimDeficitReward: (rideId: string) => void;
   claimParkingReward: (rideId: string) => void;
@@ -195,10 +229,16 @@ function newId(prefix: string) {
 }
 
 export function quotedFare(state: RiderState) {
-  const baseFare = state.rushHour ? 0.56 : 0.45;
-  const passIsActive = hasActivePass(state);
-  const passFare = passIsActive ? Number((baseFare * 0.6).toFixed(2)) : baseFare;
-  return state.walkAndSave ? Number((passFare * 0.7).toFixed(2)) : passFare;
+  return fareQuote(state).fareJod;
+}
+
+export function fareQuote(state: RiderState) {
+  return calculateFare(plannedRoute(state).distanceKm, hasActivePass(state), state.walkAndSave);
+}
+
+export function tripEstimatedSavings(trip: CompletedTrip): number | null {
+  if (trip.feedback === 'broken' || typeof trip.distanceKm !== 'number' || trip.distanceKm <= 0) return null;
+  return roundJod(carEstimate(trip.distanceKm) - trip.fareJod);
 }
 
 export function hasActivePass(state: RiderState) {
@@ -206,10 +246,38 @@ export function hasActivePass(state: RiderState) {
 }
 
 export function plannedRoute(state: RiderState, routeId = state.routeId, walking = state.walkAndSave, reverse = state.reverseDirection) {
-  const route = walking
-    ? walkAdjustedRoute(ROUTES[routeId], state.weather === 'wet' ? 5 : 6)
-    : ROUTES[routeId];
-  return reverse ? { ...route, elevationGainM: 0 } : route;
+  // The optional reverse argument remains for legacy prepaid bookings.
+  const useCurrentEndpoints = reverse === state.reverseDirection;
+  const origin = useCurrentEndpoints ? state.originId : state.destinationId;
+  const destination = useCurrentEndpoints ? state.destinationId : state.originId;
+  const activeSnapshot = isRideBusy(state) && state.ride.routeId === routeId &&
+    state.ride.walkAndSave === walking && state.ride.reverseDirection === reverse
+    ? state.ride.journey ?? state.ride.request?.journey : undefined;
+  const snapshot = state.planningJourney ?? activeSnapshot;
+  if (snapshot && (!snapshot.route || snapshot.route.id === routeId)) return snapshotRoute(snapshot, routeId);
+  const profile = journeyRoute(routeId, origin ?? (reverse ? 'SHAFA' : 'ASU'), destination ?? (reverse ? 'ASU' : 'SHAFA'));
+  return walking ? walkingJourney(profile, state.weather === 'wet' ? 5 : 6) : profile;
+}
+
+function snapshotJourney(state: RiderState, route = plannedRoute(state)): JourneySnapshot {
+  return {
+    originId: state.originId,
+    destinationId: state.destinationId,
+    distanceScenario: 'route',
+    distanceKm: route.distanceKm,
+    route,
+  };
+}
+
+function stateForJourney(state: RiderState, snapshot?: JourneySnapshot): RiderState {
+  return snapshot ? {
+    ...state,
+    planningJourney: snapshot,
+    originId: snapshot.originId,
+    destinationId: snapshot.destinationId,
+    distanceScenario: snapshot.distanceScenario,
+    reverseDirection: isDownhill(snapshot.originId, snapshot.destinationId),
+  } : state;
 }
 
 function eligibleAssessment(state: RiderState, scooterId: string, routeId = state.routeId, walking = state.walkAndSave, reverse = state.reverseDirection, bookingId?: string) {
@@ -225,6 +293,15 @@ function eligibleAssessment(state: RiderState, scooterId: string, routeId = stat
 
 function isRideBusy(state: RiderState) {
   return ['requested', 'evaluating', 'assigned', 'active'].includes(state.ride.status);
+}
+
+/** Recheck the frozen booked route under today's conditions; exempt only its own hold. */
+export function bookingCandidates(state: RiderState, booking: Booking) {
+  if (booking.status !== 'booked') return [];
+  return SCOOTERS.filter((scooter) => Boolean(eligibleAssessment(
+    stateForJourney(state, booking.journey), scooter.id, booking.routeId,
+    booking.walkAndSave, booking.reverseDirection, booking.id,
+  ))).sort((a, b) => Number(b.id === booking.reservedScooterId) - Number(a.id === booking.reservedScooterId) || b.motorW - a.motorW);
 }
 
 export function RiderProvider({
@@ -277,12 +354,34 @@ export function RiderProvider({
             throw new Error('Stored wallet data is invalid');
           }
           const parsed = stored as Partial<RiderState>;
+          const restoredPositions: Record<string, ScooterPosition> = {
+            ...(parsed.scooterPositions && typeof parsed.scooterPositions === 'object' ? parsed.scooterPositions : {}),
+          };
+          // Older records can recover a demo drop-off only when an endpoint was
+          // actually recorded. Never guess missing destinations or overwrite saved positions.
+          const recordedTrips = Array.isArray(parsed.trips) ? [...parsed.trips].sort((a, b) => b.completedAt - a.completedAt) : [];
+          for (const trip of recordedTrips) {
+            const endpoint = trip.destinationId ?? trip.destinationZone;
+            if (!restoredPositions[trip.scooterId] && isPlaceId(endpoint)) {
+              const place = campusPlace(endpoint);
+              restoredPositions[trip.scooterId] = {
+                latitude: place.latitude, longitude: place.longitude,
+                placeId: endpoint, updatedAt: trip.completedAt,
+              };
+            }
+          }
           const parsedRide = { ...INITIAL_STATE.ride, ...parsed.ride };
           const oldBookings = Array.isArray(parsed.bookings) ? parsed.bookings as Booking[] : [];
           const migratedBookings = oldBookings.map((booking) => ({
             ...booking,
             reservedScooterId: booking.reservedScooterId ??
               SCOOTERS.find((scooter) => scooter.id === 'B')!.id,
+            journey: booking.journey ?? {
+              originId: booking.reverseDirection ? 'SHAFA' as const : 'ASU' as const,
+              destinationId: booking.reverseDirection ? 'ASU' as const : 'SHAFA' as const,
+              distanceScenario: 'route' as const,
+              distanceKm: ROUTES[booking.routeId].distanceKm,
+            },
           }));
           if (parsedRide.scooterId && !parsedRide.request && parsedRide.status !== 'idle') {
             const scooter = SCOOTERS.find((item) => item.id === parsedRide.scooterId);
@@ -305,6 +404,10 @@ export function RiderProvider({
           const loadedState: RiderState = {
             ...INITIAL_STATE,
             ...parsed,
+            originId: isPlaceId(parsed.originId) ? parsed.originId : parsed.reverseDirection ? 'SHAFA' : 'ASU',
+            destinationId: isPlaceId(parsed.destinationId) ? parsed.destinationId : parsed.reverseDirection ? 'ASU' : 'SHAFA',
+            distanceScenario: 'route',
+            scooterPositions: restoredPositions,
             passExpiresAt: typeof parsed.passExpiresAt === 'number' ? parsed.passExpiresAt : null,
             ride: parsedRide,
             bookings: migratedBookings,
@@ -372,7 +475,37 @@ export function RiderProvider({
   const setReverseDirection = useCallback((reverseDirection: boolean) => {
     void commitState((current) => isRideBusy(current) || current.reverseDirection === reverseDirection
       ? null
-      : ({ ...current, reverseDirection }));
+      : ({
+          ...current, reverseDirection,
+          originId: current.destinationId, destinationId: current.originId,
+          walkAndSave: false,
+        }));
+  }, [commitState]);
+
+  const setPickup = useCallback((originId: PlaceId) => {
+    void commitState((current) => {
+      if (isRideBusy(current) || !isPlaceId(originId) || originId === current.originId) return null;
+      const destinationId = current.destinationId === originId ? current.originId : current.destinationId;
+      return { ...current, originId, destinationId, reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
+    });
+  }, [commitState]);
+
+  const setDestination = useCallback((destinationId: PlaceId) => {
+    void commitState((current) => {
+      if (isRideBusy(current) || !isPlaceId(destinationId) || destinationId === current.destinationId) return null;
+      const originId = current.originId === destinationId ? current.destinationId : current.originId;
+      return { ...current, originId, destinationId, reverseDirection: isDownhill(originId, destinationId), walkAndSave: false };
+    });
+  }, [commitState]);
+
+  const swapDirection = useCallback(() => {
+    void commitState((current) => isRideBusy(current) ? null : ({
+      ...current,
+      originId: current.destinationId,
+      destinationId: current.originId,
+      reverseDirection: isDownhill(current.destinationId, current.originId),
+      walkAndSave: false,
+    }));
   }, [commitState]);
 
   const requestRide = useCallback((scooterId: string) => {
@@ -396,6 +529,8 @@ export function RiderProvider({
         availableEnergyWh: assessment.availableEnergyWh,
         usableEnergyWh: assessment.usableEnergyWh,
         startingChargePercent: scooter.stateOfCharge * 100,
+        journey: snapshotJourney(current),
+        pricing: fareQuote(current),
       };
       return {
         ...current,
@@ -411,6 +546,7 @@ export function RiderProvider({
           walkAndSave: request.walkAndSave,
           reverseDirection: request.reverseDirection,
           request,
+          journey: request.journey,
         },
       };
     });
@@ -433,17 +569,40 @@ export function RiderProvider({
         const available = !current.bookings.some((booking) =>
           booking.status === 'booked' && booking.reservedScooterId === current.ride.scooterId,
         ) && !current.brokenScooterIds.includes(current.ride.scooterId ?? '');
-        const decision = await mockTerrainFitService.evaluateRequest({
+        let request = current.ride.request!;
+        let decision = await mockTerrainFitService.evaluateRequest({
           ...current.ride.request!,
           weather: current.weather,
           riderWeightKg: current.riderWeightKg,
         }, available);
+        // If conditions changed during assignment, quote the actual alternate
+        // street route BEFORE Start confirms any debit.
+        if (!decision.assigned && available && request.routeId === 'A') {
+          const candidate: RiderState = {
+            ...stateForJourney(current, request.journey), planningJourney: undefined,
+            routeId: 'B', ride: { ...INITIAL_STATE.ride },
+          };
+          const assessment = eligibleAssessment(candidate, request.scooterId);
+          if (assessment) {
+            request = {
+              ...request, routeId: 'B', journey: snapshotJourney(candidate), pricing: fareQuote(candidate),
+              fareJod: quotedFare(candidate), weather: current.weather, riderWeightKg: current.riderWeightKg,
+              tripEnergyWh: assessment.tripEnergyWh, availableEnergyWh: assessment.availableEnergyWh,
+              usableEnergyWh: assessment.usableEnergyWh,
+            };
+            decision = await mockTerrainFitService.evaluateRequest(request, available);
+          }
+        }
         await commitState((latest) => latest.ride.request?.id !== requestId
           ? null
           : ({
               ...latest,
+              routeId: request.routeId,
               ride: {
                 ...latest.ride,
+                request, journey: request.journey, routeId: request.routeId,
+                fareJod: request.fareJod, tripEnergyWh: request.tripEnergyWh,
+                recovered: request.routeId !== current.ride.request!.routeId,
                 status: decision.assigned ? 'assigned' : 'rejected',
                 pickupEtaMinutes: decision.pickupEtaMinutes,
               },
@@ -463,7 +622,7 @@ export function RiderProvider({
         current.walletJod < request.fareJod
       ) return null;
       const assessment = eligibleAssessment(
-        current,
+        stateForJourney(current, request.journey),
         request.scooterId,
         request.routeId,
         request.walkAndSave,
@@ -472,6 +631,11 @@ export function RiderProvider({
       if (!assessment) return { ...current, ride: { ...current.ride, status: 'rejected' } };
       return {
         ...current,
+        ...(request.journey ? {
+          originId: request.journey.originId,
+          destinationId: request.journey.destinationId,
+          distanceScenario: request.journey.distanceScenario,
+        } : {}),
         walletJod: Number((current.walletJod - request.fareJod).toFixed(2)),
         routeId: request.routeId,
         walkAndSave: request.walkAndSave,
@@ -504,9 +668,7 @@ export function RiderProvider({
         let safeRide = current;
         if (!availableAssessment && !current.ride.recovered) {
           const scooter = SCOOTERS.find((item) => item.id === current.ride.scooterId);
-          const detourRoute = current.ride.walkAndSave
-            ? walkAdjustedRoute(ROUTES.B, current.weather === 'wet' ? 5 : 6)
-            : ROUTES.B;
+          const detourRoute = plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection);
           const detour = scooter
             ? assessScooter(scooter, current.ride.reverseDirection ? { ...detourRoute, elevationGainM: 0 } : detourRoute, current.riderWeightKg, current.weather)
             : null;
@@ -518,6 +680,7 @@ export function RiderProvider({
               ...current.ride,
               routeId: 'B',
               recovered: true,
+              journey: snapshotJourney({ ...current, routeId: 'B' }, detourRoute),
               tripEnergyWh: detour.tripEnergyWh,
               availableEnergyWh: detour.availableEnergyWh,
               usableEnergyWh: detour.usableEnergyWh,
@@ -664,7 +827,7 @@ export function RiderProvider({
     if (!hydrated || pending.length === 0 || storageError) return;
     const timer = setTimeout(() => {
       pending.forEach((incident) => confirmHillReport(incident.id));
-    }, 1400);
+    }, 4000);
     return () => clearTimeout(timer);
   }, [state.incidents, hydrated, storageError, confirmHillReport]);
 
@@ -673,9 +836,7 @@ export function RiderProvider({
       if (current.ride.status !== 'active' || current.ride.recovered || !current.ride.scooterId || !current.ride.request) return null;
       const scooter = SCOOTERS.find((item) => item.id === current.ride.scooterId);
       if (!scooter) return null;
-      const detourRoute = current.ride.walkAndSave
-        ? walkAdjustedRoute(ROUTES.B, current.weather === 'wet' ? 5 : 6)
-        : ROUTES.B;
+      const detourRoute = plannedRoute(current, 'B', current.ride.walkAndSave, current.ride.reverseDirection);
       const assessment = assessScooter(
         scooter,
         current.ride.reverseDirection ? { ...detourRoute, elevationGainM: 0 } : detourRoute,
@@ -690,6 +851,7 @@ export function RiderProvider({
           ...current.ride,
           routeId: 'B',
           recovered: true,
+          journey: snapshotJourney({ ...current, routeId: 'B' }, detourRoute),
           tripEnergyWh: assessment.tripEnergyWh,
           availableEnergyWh: assessment.availableEnergyWh,
           usableEnergyWh: assessment.usableEnergyWh,
@@ -719,6 +881,7 @@ export function RiderProvider({
       ));
       const zoneDeficitEligible =
         operatorRequestedZoneA &&
+        (current.ride.request?.journey?.destinationId ?? current.destinationId) === 'SHAFA' &&
         eligibleAtCompletion &&
         feedback !== 'broken';
       const uphillPoints =
@@ -742,15 +905,17 @@ export function RiderProvider({
         parkingApproved: false,
         deficitEligible: zoneDeficitEligible,
         requestId: current.ride.request?.id ?? '',
-        destinationZone: current.ride.reverseDirection ? 'ASU' : 'SHAFA',
+        destinationZone: current.ride.request?.journey?.destinationId ?? current.destinationId,
         eligibleAtCompletion,
+        journey: current.ride.journey ?? current.ride.request?.journey,
+        pricing: current.ride.request?.pricing,
+        distanceKm: plannedRoute(current, current.ride.routeId, current.ride.walkAndSave, current.ride.reverseDirection).distanceKm,
+        originId: current.ride.request?.journey?.originId ?? current.originId,
+        destinationId: current.ride.request?.journey?.destinationId ?? current.destinationId,
+        unlockFeeJod: current.ride.request?.pricing?.unlockFeeJod,
+        carEstimateJod: current.ride.request?.pricing?.carEstimateJod,
       };
-      const nextRide: RideProgress = {
-        ...current.ride,
-        status: 'feedback',
-        feedback,
-        completedRideId: tripId,
-      };
+      const endPlace = campusPlace(trip.destinationId ?? current.destinationId);
       const maintenanceIncident: TerrainIncident | null = feedback === 'broken'
         ? {
             id: newId('maintenance'),
@@ -775,6 +940,7 @@ export function RiderProvider({
         : null;
       return {
         ...current,
+        mode: 'instant',
         trips: [trip, ...current.trips],
         incidents: maintenanceIncident ? [maintenanceIncident, ...current.incidents] : current.incidents,
         rewardPoints: current.rewardPoints + uphillPoints,
@@ -782,19 +948,27 @@ export function RiderProvider({
           feedback === 'broken'
             ? [...new Set([...current.brokenScooterIds, current.ride.scooterId])]
             : current.brokenScooterIds,
-        ride: nextRide,
+        scooterPositions: {
+          ...current.scooterPositions,
+          [current.ride.scooterId]: {
+            latitude: endPlace.latitude, longitude: endPlace.longitude,
+            placeId: endPlace.id, updatedAt: Date.now(),
+          },
+        },
+        ride: { ...INITIAL_STATE.ride },
       };
       });
     })();
   }, [commitState]);
 
-  const reserveRoute = useCallback(async (routeId: RouteId, _fareJod: number) => {
+  const reserveRoute = useCallback(async (routeId: RouteId, displayedFare: number, scheduledAt?: number) => {
     if (reservationLock.current) return false;
     reservationLock.current = true;
     try {
       return await commitState((current) => {
         const existing = current.bookings.some((booking) => booking.status === 'booked');
         const fareJod = quotedFare({ ...current, routeId });
+        if (!isFutureSchedule(scheduledAt) || !Number.isFinite(displayedFare) || Math.abs(displayedFare - fareJod) > 0.00001) return null;
         const candidate = SCOOTERS
           .map((scooter) => eligibleAssessment(
             current,
@@ -815,6 +989,12 @@ export function RiderProvider({
           walkAndSave: current.walkAndSave,
           reverseDirection: current.reverseDirection,
           reservedScooterId: candidate.scooter.id,
+          journey: snapshotJourney({ ...current, routeId }),
+          pricing: fareQuote({ ...current, routeId }),
+          distanceKm: plannedRoute(current, routeId).distanceKm,
+          scheduledAt,
+          timeZone: localTimeZone(scheduledAt),
+          utcOffsetMinutes: new Date(scheduledAt).getTimezoneOffset(),
         };
         return {
           ...current,
@@ -841,8 +1021,22 @@ export function RiderProvider({
     });
   }, [commitState]);
 
+  const reassignBooking = useCallback((bookingId: string, scooterId: string) => {
+    return commitState((current) => {
+      const booking = current.bookings.find((item) => item.id === bookingId);
+      if (!booking || isRideBusy(current)) return null;
+      const candidates = bookingCandidates(current, booking);
+      if (candidates.some((scooter) => scooter.id === booking.reservedScooterId) ||
+          !candidates.some((scooter) => scooter.id === scooterId)) return null;
+      return {
+        ...current,
+        bookings: current.bookings.map((item) => item.id === bookingId ? { ...item, reservedScooterId: scooterId } : item),
+      };
+    });
+  }, [commitState]);
+
   const startBooking = useCallback((bookingId: string, scooterId: string) => {
-    void commitState((current) => {
+    return commitState((current) => {
       const booking = current.bookings.find((item) => item.id === bookingId);
       if (
         !booking ||
@@ -851,7 +1045,7 @@ export function RiderProvider({
         isRideBusy(current)
       ) return null;
       const assessment = eligibleAssessment(
-        current,
+        stateForJourney(current, booking.journey),
         scooterId,
         booking.routeId,
         booking.walkAndSave,
@@ -875,9 +1069,16 @@ export function RiderProvider({
         availableEnergyWh: assessment.availableEnergyWh,
         usableEnergyWh: assessment.usableEnergyWh,
         startingChargePercent: scooter.stateOfCharge * 100,
+        journey: booking.journey,
+        pricing: booking.pricing,
       };
       return {
         ...current,
+        ...(booking.journey ? {
+          originId: booking.journey.originId,
+          destinationId: booking.journey.destinationId,
+          distanceScenario: booking.journey.distanceScenario,
+        } : {}),
         routeId: booking.routeId,
         walkAndSave: booking.walkAndSave,
         reverseDirection: booking.reverseDirection,
@@ -897,6 +1098,7 @@ export function RiderProvider({
           walkAndSave: booking.walkAndSave,
           reverseDirection: booking.reverseDirection,
           request,
+          journey: booking.journey,
         },
       };
     });
@@ -1041,6 +1243,9 @@ export function RiderProvider({
       setRushHour,
       setWalkAndSave,
       setReverseDirection,
+      setPickup,
+      setDestination,
+      swapDirection,
       requestRide,
       startAssignedRide,
       advanceRide,
@@ -1051,6 +1256,7 @@ export function RiderProvider({
       reserveRoute,
       cancelBooking,
       startBooking,
+      reassignBooking,
       buyPass,
       claimDeficitReward,
       claimParkingReward,
@@ -1072,6 +1278,9 @@ export function RiderProvider({
       setRushHour,
       setWalkAndSave,
       setReverseDirection,
+      setPickup,
+      setDestination,
+      swapDirection,
       requestRide,
       startAssignedRide,
       advanceRide,
@@ -1082,6 +1291,7 @@ export function RiderProvider({
       reserveRoute,
       cancelBooking,
       startBooking,
+      reassignBooking,
       buyPass,
       claimDeficitReward,
       claimParkingReward,

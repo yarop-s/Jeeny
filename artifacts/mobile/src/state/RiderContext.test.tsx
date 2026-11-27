@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import {
   RiderProvider,
   useRider,
+  fareQuote,
   type RiderState,
 } from './RiderContext';
 
@@ -52,7 +53,7 @@ function ContextCapture({ onValue }: { onValue: (value: RiderContextValue) => vo
 
 async function mountProvider(seed?: Partial<RiderState>) {
   let value: RiderContextValue | undefined;
-  if (seed) storedValues.set(STORAGE_KEY, JSON.stringify(seed));
+  if (seed) storedValues.set(STORAGE_KEY, JSON.stringify({ walletJod: 3.25, ...seed }));
 
   await act(async () => {
     renderer = create(
@@ -64,6 +65,7 @@ async function mountProvider(seed?: Partial<RiderState>) {
   });
 
   if (!value?.hydrated) throw new Error('Provider should finish loading isolated test storage');
+  if (value.storageError) throw new Error(value.storageError);
   return () => {
     if (!value) throw new Error('Provider context should be available');
     return value;
@@ -81,19 +83,21 @@ test('rapid reservation taps create one booking and one simulated debit', async 
   const initialWallet = getContext().state.walletJod;
 
   await act(async () => {
-    assert.equal(getContext().reserveRoute('A', 99), true);
-    assert.equal(getContext().reserveRoute('A', 99), false);
+    const first = getContext().reserveRoute('A', fareQuote(getContext().state).fareJod, Date.now() + 86_400_000);
+    const second = getContext().reserveRoute('A', fareQuote(getContext().state).fareJod, Date.now() + 86_400_000);
+    assert.equal(await first, true);
+    assert.equal(await second, false);
   });
 
   assert.equal(getContext().state.bookings.length, 1);
-  assert.equal(getContext().state.walletJod, Number((initialWallet - 0.45).toFixed(2)));
+  assert.equal(getContext().state.walletJod, Number((initialWallet - getContext().state.bookings[0].fareJod).toFixed(2)));
 });
 
 test('a reserved booking and its debit survive provider reload', async () => {
   let getContext = await mountProvider();
   const initialWallet = getContext().state.walletJod;
   await act(async () => {
-    assert.equal(getContext().reserveRoute('A', 0.45), true);
+    assert.equal(await getContext().reserveRoute('A', fareQuote(getContext().state).fareJod, Date.now() + 86_400_000), true);
   });
   const savedBooking = getContext().state.bookings[0];
   if (!savedBooking) throw new Error('Booking should exist after reservation');
@@ -112,7 +116,7 @@ test('repeated cancellation refunds a booking only once', async () => {
   const getContext = await mountProvider();
   const initialWallet = getContext().state.walletJod;
   await act(async () => {
-    assert.equal(getContext().reserveRoute('A', 0.45), true);
+    assert.equal(await getContext().reserveRoute('A', fareQuote(getContext().state).fareJod, Date.now() + 86_400_000), true);
   });
   const bookingId = getContext().state.bookings[0].id;
 
@@ -128,7 +132,7 @@ test('repeated cancellation refunds a booking only once', async () => {
 test('starting a prepaid booking does not charge the wallet again', async () => {
   const getContext = await mountProvider();
   await act(async () => {
-    assert.equal(getContext().reserveRoute('A', 0.45), true);
+    assert.equal(await getContext().reserveRoute('A', fareQuote(getContext().state).fareJod, Date.now() + 86_400_000), true);
   });
   const bookingId = getContext().state.bookings[0].id;
   const afterReservation = getContext().state.walletJod;
@@ -149,8 +153,10 @@ test('rapid pass purchase taps debit the weekly pass price once', async () => {
   const initialWallet = getContext().state.walletJod;
 
   await act(async () => {
-    assert.equal(getContext().buyPass('weekly'), true);
-    assert.equal(getContext().buyPass('weekly'), false);
+    const first = getContext().buyPass('weekly');
+    const second = getContext().buyPass('weekly');
+    assert.equal(await first, true);
+    assert.equal(await second, false);
   });
 
   assert.equal(getContext().state.passType, 'weekly');
@@ -165,7 +171,14 @@ test('confirming one reported incident credits the wallet once', async () => {
       status: 'active',
       scooterId: 'B',
       incidentReported: true,
+      incidentId: 'test-pending-hill',
     } as RiderState['ride'],
+    incidents: [{
+      id: 'test-pending-hill', kind: 'hidden-hill', rideId: 'test-request',
+      scooterId: 'B', routeId: 'A', status: 'pending', creditAwarded: false, createdAt: 1,
+      snapshot: { latitude: 32.0435, longitude: 35.9012, progress: 0.5, batteryPercent: 45,
+        tripEnergyWh: 19.6, riderWeightKg: 75, weather: 'dry', capturedAt: 1 },
+    }],
   });
 
   await act(async () => {
@@ -189,6 +202,12 @@ test('each eligible ride can claim each available reward only once', async () =>
     incidentApproved: false,
     incidentReported: false,
     uphillPoints: 0,
+    startBatteryPercent: 48,
+    parkingApproved: true,
+    deficitEligible: true,
+    requestId: 'isolated-request',
+    destinationZone: 'SHAFA',
+    eligibleAtCompletion: true,
   } as const;
   const getContext = await mountProvider({
     trips: [ride],
@@ -201,6 +220,7 @@ test('each eligible ride can claim each available reward only once', async () =>
     getContext().claimParkingReward(ride.id);
     getContext().claimParkingReward(ride.id);
   });
+  await flushPersistence();
 
   assert.equal(getContext().state.rewardPoints, 15);
   assert.deepEqual(getContext().state.claimedDeficitRideIds, [ride.id]);
@@ -227,6 +247,9 @@ test('starting an assigned ride twice debits the fare once', async () => {
       walkAndSave: false,
       reverseDirection: false,
       progress: 0,
+      request: null,
+      incidentId: null,
+      pickupEtaMinutes: 2,
     },
   });
   const initialWallet = getContext().state.walletJod;

@@ -8,6 +8,7 @@ export interface TerrainRoute {
   elevationGainM: number;
   gradePct: number;
   profileNote?: string;
+  available?: boolean;
 }
 
 export interface ScooterProfile {
@@ -152,8 +153,8 @@ export function assessScooter(
   const gates: SafetyGate[] = [
     {
       name: 'Zone + permit',
-      passed: scooter.zonePermit,
-      detail: scooter.zonePermit ? 'Campus access verified' : 'Permit required',
+      passed: scooter.zonePermit && route.available !== false,
+      detail: route.available === false ? 'No connected street route' : scooter.zonePermit ? 'Campus access verified' : 'Permit required',
     },
     {
       name: 'Grade + wet grip',
