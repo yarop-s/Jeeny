@@ -30,6 +30,15 @@ Failures retain screenshots and Playwright traces under
 `generated-artifacts/header-tests/` (excluded from Git and deployment).
 The suite is registered as the `header-layout` completion validation.
 
+`terrain-legend.spec.ts` also covers 320/390 widths in English and Arabic.
+It checks exact Arabic-only content, three circular dots using the unchanged
+terrain colors, consistent right-to-left ordering, one row, and text bounds
+without clipping or horizontal overflow. Run just these four cases with:
+
+```sh
+pnpm --filter @workspace/mobile exec playwright test --config tests/header/playwright.config.ts terrain-legend.spec.ts
+```
+
 This is rendered web-layout protection; it is not an iOS/Android font or
 safe-area certification. No simulator, native build, or production service
 is required.

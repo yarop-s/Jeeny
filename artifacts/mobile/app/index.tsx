@@ -415,7 +415,7 @@ export default function RiderHome() {
                 </View>
               ) : null}
               </View>
-              <TerrainLegend route={model.route} arabic={ar} />
+              <TerrainLegend />
             </View>
 
             {/* Mode bar */}
