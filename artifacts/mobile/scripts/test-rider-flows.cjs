@@ -248,6 +248,53 @@ async function finish(harness, feedback) {
   const routeA = journey.journeyRoute('A', 'ASU', 'SHAFA');
   const terrain = load('src/engine/terrain.ts');
   const routeB = journey.journeyRoute('B', 'ASU', 'SHAFA');
+  {
+    const demo = await fresh();
+    const observations = [];
+    for (const weather of ['dry', 'wet', 'dry']) {
+      await demo.act('setWeather', weather);
+      const compared = options.routeOptions(demo.value.state);
+      check(`demo ${weather} preserves route figures and eligibility`, () => {
+        assert.equal(demo.value.state.riderWeightKg, 75);
+        assert.equal(compared.length, 2);
+        assert.equal(compared[0].displayDistance, '1.55');
+        assert.equal(compared[1].displayDistance, '1.56');
+        assert.equal(compared[0].safe, weather === 'dry');
+        assert.equal(compared[1].safe, true);
+        for (const o of compared) {
+          assert.equal(o.displayMinutes, '5.2');
+          assert.equal(o.quote.fareJod, .54);
+        }
+      });
+      observations.push({ weather, routes: compared.map(o => ({
+        id: o.id, distance: o.displayDistance, minutes: o.displayMinutes,
+        fare: o.quote.fareJod, eligible: o.safe,
+      })) });
+    }
+    check('fare comparison stays illustrative and five gates fail closed', () => {
+      const comparison = pricing.compareCarFare(routeA.distanceKm, .54);
+      assert.equal(comparison.carJod, 1.16);
+      assert.equal(comparison.percent, 53);
+      const s = physics.SCOOTERS[1];
+      const faults = [{ zonePermit: false }, { wetGradeCapPct: 0 },
+        { stateOfCharge: .1 }, { motorW: 1 }, { brakesOk: false }];
+      faults.forEach((patch, i) => {
+        const result = physics.assessScooter({ ...s, ...patch }, routeA, 75, 'wet');
+        assert.equal(result.gates.length, 5);
+        assert.equal(result.gates[i].passed, false);
+        assert.equal(result.eligible, false);
+      });
+      assert.equal(physics.assessScooter(s, { ...routeA, terrain: undefined }, 75, 'dry').eligible, false);
+      assert.equal(demo.value.state.walletJod, 3.25);
+      assert.equal(demo.value.state.trips.length, 0);
+    });
+    const output = path.resolve(root, '../../generated-artifacts/production-web');
+    fs.mkdirSync(output, { recursive: true });
+    fs.writeFileSync(path.join(output, 'prototype-regression.json'),
+      JSON.stringify({ isolated: true, noTransactions: true, observations, fiveGateFaultsRejected: true,
+        unknownTerrainRejected: true, illustrativeComparison: { scooter: .54, car: 1.16, percent: 53 } }, null, 2));
+    demo.destroy();
+  }
   check('terrain threshold boundaries are signed and exact', () => {
     for (const [grade, band] of [[-8, 'downhill'], [-.001, 'downhill'], [0, 'gentle'], [3.49999, 'gentle'], [3.5, 'moderate'], [7.9999, 'moderate'], [8, 'steep'], [12, 'steep'], [null, 'unavailable'], [NaN, 'unavailable'], [Infinity, 'unavailable']]) {
       assert.equal(terrain.terrainBand(grade), band);
