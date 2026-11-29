@@ -1,154 +1,115 @@
 /**
- * Standalone production server for Expo static builds.
- *
- * Serves the output of build.js (static-build/) with two special routes:
- * - GET / or /manifest with expo-platform header → platform manifest JSON
- * - GET / without expo-platform → landing page HTML
- * Everything else falls through to static file serving from ./static-build/.
- *
- * Zero external dependencies — uses only Node.js built-ins (http, fs, path).
+ * Dual production host. Native URLs remain relative to static-build; browser
+ * files come only from dist-web. No SPA fallback for assets or sibling services.
+ * The original Expo Go landing template is retained, but is not a web fallback.
  */
-
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-
-const STATIC_ROOT = path.resolve(__dirname, '..', 'static-build');
-const TEMPLATE_PATH = path.resolve(__dirname, 'templates', 'landing-page.html');
-const basePath = (process.env.BASE_PATH || '/').replace(/\/+$/, '');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.map': 'application/json',
+  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff': 'font/woff',
+  '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.map': 'application/json', '.wasm': 'application/wasm',
 };
+const projectRoot = path.resolve(__dirname, '..');
 
-function getAppName() {
+function fileAt(root, relative) {
+  const candidate = path.resolve(root, '.' + relative);
+  if (!candidate.startsWith(root + path.sep)) return null;
   try {
-    const appJsonPath = path.resolve(__dirname, '..', 'app.json');
-    const appJson = JSON.parse(fs.readFileSync(appJsonPath, 'utf-8'));
-    return typeof appJson.expo?.name === 'string'
-      ? appJson.expo.name
-      : 'App Landing Page';
-  } catch {
-    return 'App Landing Page';
+    // Also contain symlinks, not just ../ segments.
+    const real = fs.realpathSync(candidate);
+    return real.startsWith(fs.realpathSync(root) + path.sep) && fs.statSync(real).isFile() ? real : null;
+  } catch { return null; }
+}
+
+function createProductionServer({
+  nativeRoot = path.join(projectRoot, 'static-build'),
+  webRoot = path.join(projectRoot, 'dist-web'),
+  basePath = process.env.BASE_PATH || '/',
+} = {}) {
+  nativeRoot = path.resolve(nativeRoot);
+  webRoot = path.resolve(webRoot);
+  basePath = basePath.replace(/\/+$/, '');
+  if (!fileAt(webRoot, '/index.html')) {
+    throw new Error('Production web build missing: run pnpm --filter @workspace/mobile run build:web');
   }
-}
-
-function escapeHtml(value) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function toScriptString(value) {
-  return JSON.stringify(value)
-    .replaceAll('<', '\\u003c')
-    .replaceAll('>', '\\u003e')
-    .replaceAll('&', '\\u0026');
-}
-
-function serveManifest(platform, res) {
-  const manifestPath = path.join(STATIC_ROOT, platform, 'manifest.json');
-
-  if (!fs.existsSync(manifestPath)) {
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({ error: `Manifest not found for platform: ${platform}` }),
-    );
-    return;
+  // An overlap must fail explicitly instead of silently changing native URLs
+  // or letting a native file replace a browser asset.
+  function checkCollisions(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) checkCollisions(full);
+      else if (fileAt(nativeRoot, '/' + path.relative(webRoot, full).split(path.sep).join('/'))) {
+        throw new Error(`Web/native output collision: ${path.relative(webRoot, full)}`);
+      }
+    }
   }
+  checkCollisions(webRoot);
 
-  const manifest = fs.readFileSync(manifestPath, 'utf-8');
-  res.writeHead(200, {
-    'content-type': 'application/json',
-    'expo-protocol-version': '1',
-    'expo-sfv-version': '0',
-  });
-  res.end(manifest);
-}
+  return http.createServer((req, res) => {
+    const send = (status, body, type = 'text/plain; charset=utf-8', extra = {}) => {
+      res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(body),
+        'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...extra });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    };
+    const serve = (file, status = 200, extra) => send(status, fs.readFileSync(file),
+      MIME_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream', extra);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return send(405, 'Method Not Allowed', undefined, { allow: 'GET, HEAD' });
+    }
+    let pathname;
+    try {
+      pathname = decodeURIComponent((req.url || '/').split('?')[0]);
+      if (!pathname.startsWith('/') || /[\\\0]/.test(pathname) || pathname.split('/').includes('..')) {
+        return send(400, 'Invalid path');
+      }
+    } catch { return send(400, 'Invalid path'); }
 
-function serveLandingPage(req, res, landingPageTemplate, appName) {
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  const protocol = forwardedProto || 'https';
-  const host = req.headers['x-forwarded-host'] || req.headers['host'];
-  const baseUrl = `${protocol}://${host}`;
-  const expsUrl = `exps://${host}${basePath}`;
-
-  const html = landingPageTemplate
-    .replace(/BASE_URL_PLACEHOLDER/g, baseUrl)
-    .replace(/EXPS_URL_ATTRIBUTE_PLACEHOLDER/g, escapeHtml(expsUrl))
-    .replace(/EXPS_URL_JSON_PLACEHOLDER/g, toScriptString(expsUrl))
-    .replace(/APP_NAME_PLACEHOLDER/g, escapeHtml(appName));
-
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(html);
-}
-
-function serveStaticFile(urlPath, res) {
-  const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  const filePath = path.join(STATIC_ROOT, safePath);
-
-  if (!filePath.startsWith(STATIC_ROOT)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
-  }
-
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    res.writeHead(404);
-    res.end('Not Found');
-    return;
-  }
-
-  const ext = path.extname(filePath).toLowerCase();
-  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const content = fs.readFileSync(filePath);
-  res.writeHead(200, { 'content-type': contentType });
-  res.end(content);
-}
-
-const landingPageTemplate = fs.readFileSync(TEMPLATE_PATH, 'utf-8');
-const appName = getAppName();
-
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host}`);
-  let pathname = url.pathname;
-
-  if (basePath && pathname.startsWith(basePath)) {
-    pathname = pathname.slice(basePath.length) || '/';
-  }
-
-  if (pathname === '/' || pathname === '/manifest') {
+    // Native Expo requests are also accepted at root without a browser prefix.
     const platform = req.headers['expo-platform'];
-    if (platform === 'ios' || platform === 'android') {
-      return serveManifest(platform, res);
+    const native = platform === 'ios' || platform === 'android';
+    if (basePath && (pathname === basePath || pathname.startsWith(basePath + '/'))) {
+      pathname = pathname.slice(basePath.length) || '/';
+    } else if (basePath && !native) {
+      // Root manifest-referenced bundle/asset URLs still belong to native.
+      const file = fileAt(nativeRoot, pathname);
+      return file ? serve(file) : send(404, 'Not Found');
     }
+    if (/^\/(?:api|terrainfit-pitch|__mockup)(?:\/|$)/.test(pathname)) return send(404, 'Not Found');
 
-    if (pathname === '/') {
-      return serveLandingPage(req, res, landingPageTemplate, appName);
+    if ((pathname === '/' || pathname === '/manifest') && native) {
+      const file = fileAt(nativeRoot, `/${platform}/manifest.json`);
+      return file ? serve(file, 200, { 'expo-protocol-version': '1', 'expo-sfv-version': '0',
+        vary: 'expo-platform' }) : send(404, JSON.stringify({ error: `Manifest not found for platform: ${platform}` }), 'application/json');
     }
-  }
+    // Native files and namespaces never fall through to browser HTML.
+    const nativeFile = fileAt(nativeRoot, pathname);
+    if (nativeFile) return serve(nativeFile);
+    if (/^\/(?:manifest|ios|android)(?:\/|$)/.test(pathname)
+      || /^\/[^/]+\/_expo\//.test(pathname)) return send(404, 'Not Found');
 
-  serveStaticFile(pathname, res);
-});
+    const webFile = fileAt(webRoot, pathname === '/' ? '/index.html' : pathname);
+    if (webFile) return serve(webFile, 200, { vary: 'expo-platform' });
+    if (!path.posix.extname(pathname) && !/^\/(?:assets|_expo)(?:\/|$)/.test(pathname)) {
+      const route = fileAt(webRoot, pathname.replace(/\/$/, '') + '.html')
+        || fileAt(webRoot, pathname.replace(/\/$/, '') + '/index.html');
+      if (route) return serve(route);
+      const notFound = fileAt(webRoot, '/+not-found.html');
+      if (notFound && (req.headers.accept || '').includes('text/html')) return serve(notFound, 404);
+    }
+    return send(404, 'Not Found');
+  });
+}
 
-const port = parseInt(process.env.PORT || '3000', 10);
-server.listen(port, '0.0.0.0', () => {
-  console.log(`Serving static Expo build on port ${port}`);
-});
+if (require.main === module) {
+  const server = createProductionServer();
+  const port = Number(process.env.PORT || 3000);
+  server.listen(port, '0.0.0.0', () => console.log(`Serving TerrainFit production web and native output on port ${port}`));
+}
+module.exports = { createProductionServer };

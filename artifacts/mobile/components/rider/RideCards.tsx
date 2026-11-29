@@ -262,10 +262,10 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
               </View>
               <View style={styles.optHead}>
                 <Num testID={`route-${o.id.toLowerCase()}-meta`} style={[styles.optMeta, { color: c.onPurpleMuted }]}>{`${o.displayMinutes} min · ${o.displayDistance} km`}</Num>
-                {!o.safe ? <Badge danger label={t('notSafe')} />
-                  : pair && o.faster && !o.equalTime ? <Badge label={t('faster')} testID={`badge-faster-${o.id}`} />
+                {o.safe && pair && o.faster && !o.equalTime ? <Badge label={t('faster')} testID={`badge-faster-${o.id}`} />
                   : pair && o.cheaper && !o.equalFare ? <Badge label={t('cheaper')} testID={`badge-cheaper-${o.id}`} /> : null}
               </View>
+              {!o.safe ? <Text testID={`route-${o.id.toLowerCase()}-unavailable`} style={[styles.sub, { color: c.white, textAlign: align }]}>{t('notSafe')}</Text> : null}
             </Pressable>
           );
         })}
@@ -273,7 +273,7 @@ export function RoutePanel({ model, notify, reducedMotion, onRequest, onFree }: 
         {warning ? (
           <Pressable ref={warnBtn} accessibilityRole="button" accessibilityLabel={note} testID="route-warning-info" onPress={() => setWarnOpen(true)} style={[styles.warn]}>
             <Info size={14} color={c.onPurpleMuted} />
-            <Text testID={noSafe ? 'no-safe-scooter' : undefined} numberOfLines={1} style={[styles.sub, styles.flex, { color: c.onPurpleMuted, textAlign: align }]}>{note}</Text>
+            <Text testID={noSafe ? 'no-safe-scooter' : undefined} style={[styles.sub, styles.flex, { color: c.onPurpleMuted, textAlign: align }]}>{noSafe ? t('notSafe') : note}</Text>
           </Pressable>
         ) : (
           <Text testID={shared ? 'route-shared-summary' : undefined} numberOfLines={2} style={[styles.sub, { color: c.onPurpleMuted, textAlign: align }]}>{note}</Text>
